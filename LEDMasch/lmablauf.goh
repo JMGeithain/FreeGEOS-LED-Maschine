@@ -1,0 +1,298 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   LED-Maschine 1.2 fuer FreeGEOS
+ *  DATEI:     lmablauf.goh  -  die Effekte
+ *
+ *  Ein Effekt sagt nur, was auf der Tafel stehen soll: sLeft, sTop, sCut,
+ *  sCursor und sDark (siehe lmtafel.goh). Gezeichnet wird dort.
+ *
+ *  Die Laufschrift schiebt den ganzen Text durch. Alle anderen Effekte
+ *  zeigen ihn stueckweise. Jedes Stueck durchlaeuft drei Phasen:
+ *      PH_IN     es erscheint (Tippen, Hochrollen)
+ *      PH_HOLD   es steht (oder blinkt)
+ *      PH_GAP    kurz dunkel, dann kommt das naechste
+ *
+ *  Zeiten in Ticks: 60 je Sekunde.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("RunCode")
+
+#define PH_DELAY    0           /* wartet auf den Start */
+#define PH_IN       1
+#define PH_HOLD     2
+#define PH_GAP      3
+#define PH_DONE     4           /* fertig, ohne Wiederholung */
+
+#define GAP_TICKS   8
+
+/* Je Tempo 1 .. 10 */
+static const word scrollTab[10] = {     /* Laufschrift: Bildpunkte je Sekunde */
+    15, 30, 55, 90, 135, 190, 260, 350, 470, 620
+};
+static const word holdTab[10] = {       /* so lange steht ein Stueck */
+    420, 330, 260, 200, 155, 120, 90, 66, 46, 30
+};
+static const word typeTab[10] = {       /* je getipptes Zeichen */
+    60, 44, 32, 23, 17, 12, 9, 6, 4, 2
+};
+
+static byte    sPhase;
+static word    sPhaseT;                 /* Ticks in dieser Phase */
+static word    sAcc;                    /* Ticks seit dem letzten Schritt */
+static word    sPageA, sPageB;          /* das Stueck: von, bis davor */
+static sword   sHome;                   /* Zeile, in der die Schrift ruht */
+static Boolean sPause;                  /* angehalten mit der Leertaste */
+static Boolean sSaver;                  /* Bildschirmschoner ist angehalten */
+
+/* Hoehe der Schrift in LEDs nach dem Regler. Die Vorschau ist viel
+ * niedriger; damit man auch kleine Schrift lesen kann, faengt der Regler
+ * dort erst bei 40 % an. */
+static sword
+WantRows(void)
+{
+    word p = sSet.height;
+
+    if (sSign == SIGN_SMALL) p = 40 + p * 6 / 10;
+    return (sword) ((dword) nRows * p / 100);
+}
+
+/* Schrift so legen, dass die Grossbuchstaben mitten auf der Tafel stehen,
+ * aber moeglichst nichts oben oder unten hinausragt */
+static void
+Center(void)
+{
+    sHome = nRows / 2 - fMid;
+    if (sHome + fRows > nRows) sHome = nRows - fRows;
+    if (sHome < 0) sHome = 0;
+    sTop = sHome;
+}
+
+/***********************************************************************
+ *              StartPage
+ ***********************************************************************
+ * ZWECK:       Das naechste Stueck ab from auf die Tafel bringen. Ist es
+ *              zu breit, wird die Schrift dafuer kleiner.
+ * RUECKGABE:   FALSE = der Text ist zu Ende
+ ***********************************************************************/
+static Boolean
+StartPage(word from)
+{
+    word  a, b;
+    sword cols;
+
+    if (!SetFont(WantRows())) return FALSE;
+    a = NextPage(from, &b);
+    if (a == b) return FALSE;
+    cols = TextCols(sText + a, b - a);
+    if (cols > FIT_COLS) SetFont((sword) ((dword) fRows * FIT_COLS / cols));
+    sPageA = a;
+    sPageB = b;
+    SetRun(sText + a, b - a);
+    Center();
+    sLeft = (runCols - nCols) / 2;
+    if (runCols > nCols) sLeft = 0;     /* passt selbst so nicht: Anfang zeigen */
+    sCut = runCols;
+    sCursor = sDark = FALSE;
+    sPhase = PH_HOLD;
+    sPhaseT = 0;
+    sAcc = 0;
+    if (sSet.effect == FX_TYPE) {
+        sPhase = PH_IN;
+        sCut = 0;
+        sCursor = TRUE;
+    } else if (sSet.effect == FX_ROLL) {
+        sPhase = PH_IN;
+        sTop = nRows;
+    }
+    return TRUE;
+}
+
+/* Effekt von vorn beginnen */
+static void
+Begin(void)
+{
+    sDark = sCursor = FALSE;
+    sPhaseT = 0;
+    sAcc = 0;
+    if (sSet.effect == FX_SCROLL) {
+        sDark = TRUE;
+        sPhase = PH_DONE;
+        if (!sText[0] || !SetFont(WantRows())) return;
+        SetRun(sText, strlen(sText));
+        Center();
+        sLeft = -nCols;                 /* kommt von rechts herein */
+        sCut = runCols;
+        sDark = FALSE;
+        sPhase = PH_IN;
+    } else if (!StartPage(0)) {
+        sDark = TRUE;                   /* leerer Text */
+        sPhase = PH_DONE;
+    }
+}
+
+/***********************************************************************
+ *              Restart
+ ***********************************************************************
+ * ZWECK:       Neuer Text, neue Einstellung oder andere Tafel: alles von
+ *              vorn. In voller Groesse gilt zuerst die Wartezeit.
+ ***********************************************************************/
+static void
+Restart(void)
+{
+    sPause = FALSE;
+    if (!nCols) return;
+    if (sSign == SIGN_FULL && sSet.delay) {
+        sPhase = PH_DELAY;
+        sPhaseT = 0;
+        sDark = TRUE;
+    } else {
+        Begin();
+    }
+}
+
+/* Am Ende des Textes: noch einmal oder Schluss? Die Vorschau laeuft immer
+ * weiter. */
+static void
+AtEnd(void)
+{
+    if (sSign == SIGN_SMALL || (sSet.flags & FL_REPEAT)) Begin();
+    else sPhase = PH_DONE;
+}
+
+/* Kommt nach diesem Stueck noch Text? */
+static Boolean
+LastPage(void)
+{
+    word i;
+
+    for (i = sPageB; sText[i] == ' '; i++) ;
+    return !sText[i];
+}
+
+/***********************************************************************
+ *              Advance
+ ***********************************************************************
+ * ZWECK:       Wie viele LEDs weit rueckt die Schrift in diesen n Ticks?
+ * PARAMETER:   v   Tempo in Bildpunkten je Sekunde
+ * VORGEHEN:    Ruhig wirkt die Bewegung nur, wenn alle Schritte gleich gross
+ *              sind und gleich lange dauern. Darum wird v auf "alle per Ticks
+ *              step LEDs" gerundet: das kleinste step, das v auf 12 % genau
+ *              trifft, sonst das genaueste.
+ ***********************************************************************/
+static sword
+Advance(word n, word v)
+{
+    word k, p, err, best = 0xffff, step = 1, per = 1;
+    dword want = (dword) TPS * pitch;   /* so viele Ticks mal v je LED */
+
+    for (k = 1; k <= 4 && best > 12; k++) {
+        p = (word) ((k * want + v / 2) / v);
+        if (!p) p = 1;
+        /* Abweichung in Prozent */
+        err = (word) (k * want * 100 / ((dword) p * v));
+        err = (err > 100) ? err - 100 : 100 - err;
+        if (err < best) {
+            best = err;
+            step = k;
+            per = p;
+        }
+    }
+    sAcc += n;
+    k = sAcc / per;
+    sAcc -= k * per;
+    return (sword) (k * step);
+}
+
+/* Zeit uebrig: den naechsten Streifen der Laufschrift schon malen, bevor er
+ * rechts hereinkommt. Sonst stockt sie jedes Mal kurz. */
+static void
+PaintAhead(void)
+{
+    if (sPhase != PH_IN || sSet.effect != FX_SCROLL || sPause) return;
+    LockStrip((sLeft + nCols) / STRIP_COLS + 1);
+    UnlockStrips();
+}
+
+/***********************************************************************
+ *              Step
+ ***********************************************************************
+ * ZWECK:       Den Effekt um n Ticks weiterrechnen.
+ * AUFGERUFEN:  MSG_LMS_TICK
+ ***********************************************************************/
+static void
+Step(word n)
+{
+    word  k = sSet.speed - 1, hold = holdTab[k];
+    /* Rollen in etwa einer Drittelsekunde bis drei Sekunden */
+    word  roll = (word) ((dword) nRows * pitch * 90 / hold);
+    sword chars;
+
+    if (sPause) return;
+    if (sPhase != PH_DONE) sPhaseT += n;
+
+    switch (sPhase) {
+    case PH_DELAY:
+        if (sPhaseT >= sSet.delay * TPS) Begin();
+        break;
+
+    case PH_IN:
+        if (sSet.effect == FX_SCROLL) {
+            sLeft += Advance(n, scrollTab[k]);
+            if (sLeft >= runCols) AtEnd();
+        } else if (sSet.effect == FX_ROLL) {
+            sTop -= Advance(n, roll);
+            if (sTop <= sHome) {
+                sTop = sHome;
+                sPhase = PH_HOLD;
+                sPhaseT = 0;
+            }
+        } else {                                /* Schreibmaschine */
+            chars = sPhaseT / typeTab[k];
+            if (chars >= (sword) runN) {
+                chars = runN;
+                sPhase = PH_HOLD;
+                sPhaseT = 0;
+            }
+            sCut = (sword) ((runX[chars] + 1) / 2);
+        }
+        break;
+
+    case PH_HOLD:
+        /* laengere Stuecke brauchen laenger zum Lesen */
+        if (sSet.effect != FX_WORD) hold += hold * (runN / 8) / 4;
+        if (sSet.effect == FX_TYPE) {           /* Schreibmarke blinkt */
+            sCursor = !((sPhaseT / 20) & 1);
+        } else if (sSet.effect == FX_BLINK) {   /* dreimal an, zweimal aus */
+            sDark = (sPhaseT / (hold / 5 + 1)) & 1;
+        }
+        if (sPhaseT < hold) break;
+        /* Am Schluss ohne Wiederholung bleibt das letzte Stueck stehen */
+        if (sSign == SIGN_FULL && !(sSet.flags & FL_REPEAT) && LastPage()) {
+            sDark = sCursor = FALSE;
+            sPhase = PH_DONE;
+            break;
+        }
+        /* nur ein einziges Stueck: ruhig stehen lassen */
+        if (sSet.effect <= FX_PAGE && !sPageA && LastPage()) {
+            sPhaseT = 0;
+            break;
+        }
+        sPhase = PH_GAP;
+        sPhaseT = 0;
+        sDark = (sSet.effect != FX_ROLL);
+        break;
+
+    case PH_GAP:
+        if (sSet.effect == FX_ROLL) {           /* nach oben hinaus */
+            sTop -= Advance(n, roll);
+            if (sTop + fRows > 0) break;
+        } else if (sPhaseT < GAP_TICKS) {
+            break;
+        }
+        if (!StartPage(sPageB)) AtEnd();
+        break;
+    }
+}
+
+#pragma code_seg()

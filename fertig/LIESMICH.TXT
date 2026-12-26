@@ -1,0 +1,22 @@
+LED-MASCHINE 1.2 FöR FREEGEOS
+=============================
+
+Macht aus dem Bildschirm eine Leuchttafel mit Laufschrift und anderen
+Effekten.
+
+INSTALLATION
+  LEDMAS.GEO in den Ordner WORLD der FreeGEOS-Installation kopieren
+  und im GeoManager "LED-Maschine" îffnen.
+  LEDMASEC.GEO ist die FehlerprÅf-Version.
+
+BEDIENUNG
+  F5 oder Klick auf Vorschau  volle Grî·e
+  Esc, Eingabe, F5, Klick     zurÅck
+  Leertaste                   Pause
+  Pfeiltasten, + und -        schneller, langsamer
+  F                           nÑchste Farbe
+
+USERDATA\LEDMASCH.DAT     Text und gemerkte Nachrichten
+GEOS.INI  [LED-Maschine]  Einstellungen
+
+2026 (c) by Mîllerjaner - Johannes Mîller, Syhra

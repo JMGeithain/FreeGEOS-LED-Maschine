@@ -1,0 +1,1456 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   LED-Maschine 1.2 fuer FreeGEOS
+ *  DATEI:     ledmas.goc  -  Hauptdatei: Klassen, Oberflaeche, Nachrichten
+ *
+ *  Macht aus dem Bildschirm eine Leuchttafel: Ein Text laeuft durch,
+ *  erscheint Wort fuer Wort oder wird Zeichen fuer Zeichen getippt.
+ *  Schrift, Groesse, Tempo, Farbe und Form der LEDs sind einstellbar;
+ *  eine Vorschau im Hauptfenster zeigt sofort, wie es aussieht.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+/* So liest sich das Programm:
+ *   ledmas.goc     diese Datei: Klassen, Menues, Einstellungen, globaler
+ *                  Zustand, ganz unten die Nachrichten (@method)
+ *   lmschrift.goh  aus Text werden LEDs: Schrift malen und abtasten,
+ *                  den Text in Bildschirme teilen
+ *   lmtafel.goh    Farben und Formen der LEDs, Zeichnen
+ *   lmablauf.goh   die Effekte: was wann wo auf der Tafel steht
+ *   lmasm.h, lmwach.asm      etwas Assembler
+ *   lmicon.goh, lmlogo.goh   Programmsymbol und Logo
+ *
+ * Ablauf: Ein Zeitgeber schickt der Vorschau MSG_LMS_TICK. Dort rechnet
+ * Step() (lmablauf.goh) den Effekt um die vergangene Zeit weiter, danach
+ * zeichnet DrawChanges() (lmtafel.goh) nur die LEDs neu, die sich
+ * geaendert haben.
+ *
+ * Zwei Tafeln, die Vorschau und das Bild in voller Groesse, teilen sich
+ * alles: Es leuchtet immer nur eine, naemlich sSign. SetSign() schaltet um.
+ *
+ * Einstellungen: Alle Schalter im Fenster schicken dieselbe Nachricht
+ * MSG_LMS_CHANGED. ReadControls() liest dann alle auf einmal nach sSet.
+ */
+
+@include <stdapp.goh>
+@include <Objects/clipbrd.goh>
+@include <Objects/helpCC.goh>
+#include <font.h>
+#include <timer.h>
+#include <string.h>
+#include <input.h>
+#include <initfile.h>
+#include <hugearr.h>
+#include <file.h>
+#include <win.h>
+#include "lmasm.h"
+
+/***********************************************************************
+ *              Konstanten
+ ***********************************************************************/
+
+#define HELP_FILE   "LED-Maschine Hilfe"    /* USERDATA\HELP */
+#define INI_CAT     "LED-Maschine"          /* Abschnitt in GEOS.INI */
+#define TEXT_FILE   "LEDMASCH.DAT"          /* Texte, in USERDATA */
+#define OLD_FILE    "LEDMASCH.TXT"          /* so in Version 1.1, in PRIVDATA */
+
+#define MAX_TEXT    200         /* Zeichen einer Nachricht */
+#define NUM_MEMO    10          /* gemerkte Nachrichten */
+#define MEMO_SHOW   30          /* so viele Zeichen davon stehen im Menue */
+
+/* Die beiden Tafeln (sSign, LMSI_kind) */
+#define SIGN_SMALL  0           /* Vorschau im Hauptfenster */
+#define SIGN_FULL   1           /* bildschirmfuellend */
+
+/* Effekte: Kennungen von LMEffectList */
+#define FX_SCROLL   0           /* Laufschrift */
+#define FX_WORD     1           /* ein Wort nach dem anderen */
+#define FX_PAGE     2           /* so viele Woerter, wie hinpassen */
+#define FX_TYPE     3           /* Schreibmaschine */
+#define FX_BLINK    4           /* blinkt, bildschirmweise */
+#define FX_ROLL     5           /* rollt von unten herein */
+
+/* Formen der LEDs: Kennungen von LMShapeList */
+#define SH_SOFT     0           /* Quadrat mit weichem Rand */
+#define SH_SQUARE   1
+#define SH_ROUND    2
+#define SH_DASH     3           /* liegender Strich */
+
+/* Farben: Kennungen von LMColorList, Index in ledColors (lmtafel.goh) */
+#define NUM_COLORS  11
+#define COL_RAINBOW 10
+#define NUM_BACKS   6
+#define NUM_SIZES   4
+
+/* Schalter: Bits von LMFlagList und LMOptList, zusammen in sSet.flags */
+#define FL_REPEAT   1           /* wiederholen */
+#define FL_BOLD     2           /* fette Schrift */
+#define FL_GHOST    4           /* dunkle LEDs zeigen */
+
+/* Farbsatz: Kennungen von LMPalList */
+#define PAL_16      0
+#define PAL_RGB     1
+
+#define TPS         60          /* Ticks der GEOS-Uhr je Sekunde */
+#define STEP_TICKS  1           /* so oft wird nachgesehen, ob etwas zu tun ist */
+
+/***********************************************************************
+ *              Klassen
+ ***********************************************************************/
+
+/* Prozess: Start und Ende */
+@class LMProcessClass, GenProcessClass;
+@endc;
+
+/* Inhalt einer Ansicht: meldet neue Groessen, nimmt Tasten entgegen */
+@class LMContentClass, VisContentClass;
+    @instance byte LMCI_kind = SIGN_SMALL;
+@endc;
+
+/* Eine Leuchttafel. Die Vorschau LMSmallSign ist zugleich die Zentrale:
+ * Zeitgeber, Menues und Schalter schicken ihre Nachrichten dorthin. */
+@class LMSignClass, VisClass;
+    @instance byte LMSI_kind = SIGN_SMALL;
+    @message void MSG_LMS_TICK();           /* vom Zeitgeber */
+    @message void MSG_LMS_CHANGED();        /* ein Schalter hat sich geaendert */
+    @message void MSG_LMS_SHOW();           /* volle Groesse an/aus */
+    @message void MSG_LMS_CLEAR();          /* Textfeld leeren */
+    @message void MSG_LMS_KEEP();           /* Nachricht merken */
+    @message void MSG_LMS_DROP();           /* gemerkte Nachricht loeschen */
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_LMS_RECALL;     /* ... holen */
+    @message (GEN_DYNAMIC_LIST_QUERY_MSG) MSG_LMS_QUERY_MEMO;
+    @message (GEN_DYNAMIC_LIST_QUERY_MSG) MSG_LMS_QUERY_FONT;
+@endc;
+
+/* neverSaved: Der Prozess-Zustand wird nicht in eine Datei gesichert */
+@classdecl LMProcessClass, neverSaved;
+@classdecl LMContentClass;
+@classdecl LMSignClass;
+
+/***********************************************************************
+ *              Programm, Symbol, Texte
+ ***********************************************************************/
+
+@start AppResource;
+
+/* LMFullBox haengt am Programm und nicht am Hauptfenster, damit es frei
+ * ueber allem liegen kann */
+@object GenApplicationClass LMApp = {
+    GI_visMoniker = list { @LMTextMoniker, @LMLargeIconMoniker,
+                           @LMSmallIconMoniker, @LMTinyIconMoniker,
+                           @LMMiniIconMoniker };
+    GI_comp = @LMPrimary, @LMFullBox;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @LMPrimary;
+    ATTR_GEN_HELP_FILE = HELP_FILE;
+}
+
+@visMoniker LMTextMoniker = "LED-Maschine";
+
+@end AppResource;
+
+@start ICONRESOURCE, data;
+@include "lmicon.goh"
+@include "lmlogo.goh"
+@end ICONRESOURCE;
+
+/* Texte, die das Programm selbst einsetzt - im ResEdit uebersetzbar.
+ * Umlaute im GEOS-Zeichensatz als Oktalzahl: \212 = ae, \232 = oe,
+ * \237 = ue, \247 = scharfes s. */
+@start StringsUI, data;
+
+/* Nachrichten beim ersten Start; die erste steht gleich im Textfeld */
+@chunk char StrMemo0[] = "Hallo, bitte folgen!";
+@chunk char StrMemo1[] = "Herzlich willkommen!";
+@chunk char StrMemo2[] = "Bin gleich zur\237ck.";
+@chunk char StrMemo3[] = "Bitte leise!";
+
+@end StringsUI;
+
+/* Unsichtbarer Mauszeiger ueber der grossen Tafel: Maske und Bild leer */
+@start PointerRes, data;
+@chunk PointerDef16 NoPointer = { 16, 0, 0, 0, { 0 }, { 0 } };
+@end PointerRes;
+
+/***********************************************************************
+ *              Hauptfenster
+ ***********************************************************************/
+
+@start Interface;
+
+/* GA_KBD_SEARCH_PATH hier und in LMBottomRow: F5 soll immer wirken */
+@object GenPrimaryClass LMPrimary = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @LMFileMenu, @LMMemoMenu, @LMOptMenu,
+              @LMTextRow, @LMSmallView, @LMGroups, @LMBottomRow,
+              @LMAboutDialog;
+    HINT_SIZE_WINDOW_AS_DESIRED;
+    HINT_CENTER_WINDOW;
+    ATTR_GEN_HELP_CONTEXT = "TOC";
+}
+
+/* ---------- Datei (Beenden fuegt die UI selbst an) ---------- */
+
+@object GenInteractionClass LMFileMenu = {
+    GI_comp = @LMAboutTrigger;
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_FILE_MENU);
+}
+@object GenTriggerClass LMAboutTrigger = {
+    GI_visMoniker = 'I', "Info \237ber LED-Maschine";
+    GTI_destination = @LMAboutDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+
+/* Info-Fenster wie bei Rechner, Metronom und Dame */
+@object GenInteractionClass LMAboutDialog = {
+    GI_visMoniker = "Info \237ber LED-Maschine";
+    GI_comp = @LMAboutLine1, @LMAboutLine2, @LMAboutLogoGlyph,
+              @LMAboutLine4, @LMAboutLine5, @LMAboutOK;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+    HINT_CENTER_CHILDREN_HORIZONTALLY;
+    HINT_MINIMUM_SIZE = { SST_PIXELS | 250, 0, 0 };     /* ganzer Titel */
+}
+@object GenGlyphClass LMAboutLine1 = { GI_visMoniker = "LED-Maschine"; }
+@object GenGlyphClass LMAboutLine2 = { GI_visMoniker = "Version 1.2"; }
+@object GenGlyphClass LMAboutLogoGlyph = { GI_visMoniker = list { @LMAboutLogo }; }
+@object GenGlyphClass LMAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
+@object GenGlyphClass LMAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
+/* VMO_CANCEL: auch Esc schliesst das Fenster */
+@object GenTriggerClass LMAboutOK = {
+    GI_visMoniker = @VMO_CANCEL, "OK";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* ---------- Nachricht: gemerkte Texte ---------- */
+
+@object GenInteractionClass LMMemoMenu = {
+    GI_visMoniker = 'N', "Nachricht";
+    GI_comp = @LMKeepTrigger, @LMDropTrigger, @LMMemoGroup;
+    GII_visibility = GIV_POPUP;
+}
+@object GenTriggerClass LMKeepTrigger = {
+    GI_visMoniker = 'm', "Nachricht merken";
+    GTI_destination = @LMSmallSign;  GTI_actionMsg = MSG_LMS_KEEP;
+}
+@object GenTriggerClass LMDropTrigger = {
+    GI_visMoniker = 'v', "Nachricht vergessen";
+    GTI_destination = @LMSmallSign;  GTI_actionMsg = MSG_LMS_DROP;
+}
+@object GenInteractionClass LMMemoGroup = {
+    GI_comp = @LMMemoList;
+    GII_visibility = GIV_SUB_GROUP;
+}
+/* Die Zeilen liefert MSG_LMS_QUERY_MEMO */
+@object GenDynamicListClass LMMemoList = {
+    GDLI_queryMsg = MSG_LMS_QUERY_MEMO;
+    GIGI_numSelections = 0;
+    GIGI_selection = GIGS_NONE;
+    GIGI_destination = @LMSmallSign;
+    GIGI_applyMsg = MSG_LMS_RECALL;
+    ATTR_GEN_ITEM_GROUP_SET_MODIFIED_ON_REDUNDANT_SELECTION;
+}
+
+/* ---------- Optionen ---------- */
+
+@object GenInteractionClass LMOptMenu = {
+    GI_visMoniker = 'O', "Optionen";
+    GI_comp = @LMOptList, @LMPalGroup;
+    GII_visibility = GIV_POPUP;
+}
+@object GenBooleanGroupClass LMOptList = {
+    GI_comp = @LMOptGhost;
+    GBGI_selectedBooleans = FL_GHOST;
+    GBGI_destination = @LMSmallSign;
+    GBGI_applyMsg = MSG_LMS_CHANGED;
+}
+@object GenBooleanClass LMOptGhost = {
+    GI_visMoniker = 'D', "Dunkle LEDs zeigen";
+    GBI_identifier = FL_GHOST;
+}
+/* Farbsatz; beim ersten Start passend zum Bildschirm gewaehlt */
+@object GenInteractionClass LMPalGroup = {
+    GI_comp = @LMPalList;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenItemGroupClass LMPalList = {
+    GI_comp = @LMPal16, @LMPalRgb;
+    GIGI_selection = PAL_RGB;
+    GIGI_destination = @LMSmallSign;
+    GIGI_applyMsg = MSG_LMS_CHANGED;
+}
+@object GenItemClass LMPal16 = {
+    GI_visMoniker = '1', "16 Farben";
+    GII_identifier = PAL_16;
+}
+@object GenItemClass LMPalRgb = {
+    GI_visMoniker = 'V', "Viele Farben (RGB)";
+    GII_identifier = PAL_RGB;
+}
+
+/* ---------- Textfeld und Vorschau ---------- */
+
+/* Der Text wird nicht gemeldet, sondern in MSG_LMS_TICK regelmaessig
+ * verglichen; so laeuft er schon beim Tippen in der Vorschau mit. */
+@object GenInteractionClass LMTextRow = {
+    GI_comp = @LMText, @LMClearTrigger;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+@object GenTextClass LMText = {
+    GI_visMoniker = 'T', "Text:";
+    GTXI_maxLength = MAX_TEXT;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_DEFAULT_FOCUS;
+}
+@object GenTriggerClass LMClearTrigger = {
+    GI_visMoniker = 'L', "Leeren";
+    GTI_destination = @LMSmallSign;  GTI_actionMsg = MSG_LMS_CLEAR;
+}
+
+@object GenViewClass LMSmallView = {
+    GVI_content = @LMSmallContent;
+    GVI_color = { C_BLACK, 0, 0, 0 };
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+    HINT_INITIAL_SIZE = { SST_PIXELS | 500, SST_PIXELS | 86, 0 };
+    HINT_MINIMUM_SIZE = { SST_PIXELS | 300, SST_PIXELS | 60, 0 };
+}
+
+/* ---------- Drei Kaesten: Animation, Schrift, LED-Tafel ---------- */
+
+@object GenInteractionClass LMGroups = {
+    GI_comp = @LMRunGroup, @LMFontGroup, @LMLedGroup;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+
+@object GenInteractionClass LMRunGroup = {
+    GI_visMoniker = "Animation";
+    GI_comp = @LMEffectList, @LMSpeed;
+    HINT_DRAW_IN_BOX;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+}
+@object GenItemGroupClass LMEffectList = {
+    GI_comp = @LMFx0, @LMFx1, @LMFx2, @LMFx3, @LMFx4, @LMFx5;
+    GIGI_selection = FX_SCROLL;
+    GIGI_destination = @LMSmallSign;
+    GIGI_applyMsg = MSG_LMS_CHANGED;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+}
+@object GenItemClass LMFx0 = { GI_visMoniker = "Laufschrift";     GII_identifier = FX_SCROLL; }
+@object GenItemClass LMFx1 = { GI_visMoniker = "Wort f\237r Wort"; GII_identifier = FX_WORD; }
+@object GenItemClass LMFx2 = { GI_visMoniker = "Bildschirmweise"; GII_identifier = FX_PAGE; }
+@object GenItemClass LMFx3 = { GI_visMoniker = "Schreibmaschine"; GII_identifier = FX_TYPE; }
+@object GenItemClass LMFx4 = { GI_visMoniker = "Blinken";         GII_identifier = FX_BLINK; }
+@object GenItemClass LMFx5 = { GI_visMoniker = "Hochrollen";      GII_identifier = FX_ROLL; }
+
+/* 1 = ganz langsam */
+@object GenValueClass LMSpeed = {
+    GI_visMoniker = "Tempo:";
+    GVLI_value = MakeWWFixed(4);
+    GVLI_minimum = MakeWWFixed(1);
+    GVLI_maximum = MakeWWFixed(10);
+    GVLI_increment = MakeWWFixed(1);
+    GVLI_destination = @LMSmallSign;
+    GVLI_applyMsg = MSG_LMS_CHANGED;
+    HINT_VALUE_ANALOG_DISPLAY;
+    HINT_VALUE_ORIENT_HORIZONTALLY;
+    HINT_PLACE_MONIKER_ABOVE;
+    HINT_FIXED_SIZE = { SST_PIXELS | 150, 0, 0 };   /* passt so auf VGA */
+}
+
+@object GenInteractionClass LMFontGroup = {
+    GI_visMoniker = "Schrift";
+    GI_comp = @LMFontList, @LMHeight, @LMFlagBold;
+    HINT_DRAW_IN_BOX;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+}
+/* Die Zeilen liefert MSG_LMS_QUERY_FONT aus der Liste von ListFonts */
+@object GenDynamicListClass LMFontList = {
+    GDLI_queryMsg = MSG_LMS_QUERY_FONT;
+    GIGI_destination = @LMSmallSign;
+    GIGI_applyMsg = MSG_LMS_CHANGED;
+    HINT_ITEM_GROUP_SCROLLABLE;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 18, SST_LINES_OF_TEXT | 5, 5 };
+}
+/* Hoehe der Schrift in Prozent der Tafel */
+@object GenValueClass LMHeight = {
+    GI_visMoniker = "Gr\232\247e in %:";
+    GVLI_value = MakeWWFixed(30);
+    GVLI_minimum = MakeWWFixed(10);
+    GVLI_maximum = MakeWWFixed(100);
+    GVLI_increment = MakeWWFixed(5);
+    GVLI_destination = @LMSmallSign;
+    GVLI_applyMsg = MSG_LMS_CHANGED;
+    HINT_VALUE_ANALOG_DISPLAY;
+    HINT_VALUE_ORIENT_HORIZONTALLY;
+    HINT_PLACE_MONIKER_ABOVE;
+    HINT_FIXED_SIZE = { SST_PIXELS | 150, 0, 0 };   /* passt so auf VGA */
+}
+@object GenBooleanGroupClass LMFlagBold = {
+    GI_comp = @LMBold;
+    GBGI_destination = @LMSmallSign;
+    GBGI_applyMsg = MSG_LMS_CHANGED;
+}
+@object GenBooleanClass LMBold = {
+    GI_visMoniker = "Fett";
+    GBI_identifier = FL_BOLD;
+}
+
+@object GenInteractionClass LMLedGroup = {
+    GI_visMoniker = "LED-Tafel";
+    GI_comp = @LMSizeList, @LMShapeList, @LMColorList, @LMBackList;
+    HINT_DRAW_IN_BOX;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+}
+
+/* Knoepfe mit kleinen Bildern: Quadrat s x s in der Mitte von 20 x 14 */
+#define DOT_MONIKER(x1, y1, x2, y2)     \
+    GSSetAreaColorIndex(C_BLACK), GSFillRect(x1, y1, x2, y2)
+
+@object GenItemGroupClass LMSizeList = {
+    GI_visMoniker = "Gr\232\247e der LEDs:";
+    GI_comp = @LMSize0, @LMSize1, @LMSize2, @LMSize3;
+    GIGI_selection = 1;
+    GIGI_destination = @LMSmallSign;
+    GIGI_applyMsg = MSG_LMS_CHANGED;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_PLACE_MONIKER_ABOVE;
+}
+@object GenItemClass LMSize0 = { GI_visMoniker = list { @LMSizeMkr0 }; GII_identifier = 0; }
+@object GenItemClass LMSize1 = { GI_visMoniker = list { @LMSizeMkr1 }; GII_identifier = 1; }
+@object GenItemClass LMSize2 = { GI_visMoniker = list { @LMSizeMkr2 }; GII_identifier = 2; }
+@object GenItemClass LMSize3 = { GI_visMoniker = list { @LMSizeMkr3 }; GII_identifier = 3; }
+
+@object GenItemGroupClass LMShapeList = {
+    GI_visMoniker = "Form der LEDs:";
+    GI_comp = @LMShape0, @LMShape1, @LMShape2, @LMShape3;
+    GIGI_selection = SH_SOFT;
+    GIGI_destination = @LMSmallSign;
+    GIGI_applyMsg = MSG_LMS_CHANGED;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_PLACE_MONIKER_ABOVE;
+}
+@object GenItemClass LMShape0 = { GI_visMoniker = list { @LMShapeMkr0 }; GII_identifier = SH_SOFT; }
+@object GenItemClass LMShape1 = { GI_visMoniker = list { @LMShapeMkr1 }; GII_identifier = SH_SQUARE; }
+@object GenItemClass LMShape2 = { GI_visMoniker = list { @LMShapeMkr2 }; GII_identifier = SH_ROUND; }
+@object GenItemClass LMShape3 = { GI_visMoniker = list { @LMShapeMkr3 }; GII_identifier = SH_DASH; }
+
+@object GenItemGroupClass LMColorList = {
+    GI_visMoniker = "Farbe der LEDs:";
+    GI_comp = @LMCol0, @LMCol1, @LMCol2, @LMCol3, @LMCol4, @LMCol5,
+              @LMCol6, @LMCol7, @LMCol8, @LMCol9, @LMCol10;
+    GIGI_selection = 0;
+    GIGI_destination = @LMSmallSign;
+    GIGI_applyMsg = MSG_LMS_CHANGED;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_PLACE_MONIKER_ABOVE;
+}
+@object GenItemClass LMCol0  = { GI_visMoniker = list { @LMColMkr0 };  GII_identifier = 0; }
+@object GenItemClass LMCol1  = { GI_visMoniker = list { @LMColMkr1 };  GII_identifier = 1; }
+@object GenItemClass LMCol2  = { GI_visMoniker = list { @LMColMkr2 };  GII_identifier = 2; }
+@object GenItemClass LMCol3  = { GI_visMoniker = list { @LMColMkr3 };  GII_identifier = 3; }
+@object GenItemClass LMCol4  = { GI_visMoniker = list { @LMColMkr4 };  GII_identifier = 4; }
+@object GenItemClass LMCol5  = { GI_visMoniker = list { @LMColMkr5 };  GII_identifier = 5; }
+@object GenItemClass LMCol6  = { GI_visMoniker = list { @LMColMkr6 };  GII_identifier = 6; }
+@object GenItemClass LMCol7  = { GI_visMoniker = list { @LMColMkr7 };  GII_identifier = 7; }
+@object GenItemClass LMCol8  = { GI_visMoniker = list { @LMColMkr8 };  GII_identifier = 8; }
+@object GenItemClass LMCol9  = { GI_visMoniker = list { @LMColMkr9 };  GII_identifier = 9; }
+@object GenItemClass LMCol10 = { GI_visMoniker = list { @LMColMkr10 }; GII_identifier = COL_RAINBOW; }
+
+@object GenItemGroupClass LMBackList = {
+    GI_visMoniker = "Hintergrund:";
+    GI_comp = @LMBack0, @LMBack1, @LMBack2, @LMBack3, @LMBack4, @LMBack5;
+    GIGI_selection = 0;
+    GIGI_destination = @LMSmallSign;
+    GIGI_applyMsg = MSG_LMS_CHANGED;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_PLACE_MONIKER_ABOVE;
+}
+@object GenItemClass LMBack0 = { GI_visMoniker = list { @LMBackMkr0 }; GII_identifier = 0; }
+@object GenItemClass LMBack1 = { GI_visMoniker = list { @LMBackMkr1 }; GII_identifier = 1; }
+@object GenItemClass LMBack2 = { GI_visMoniker = list { @LMBackMkr2 }; GII_identifier = 2; }
+@object GenItemClass LMBack3 = { GI_visMoniker = list { @LMBackMkr3 }; GII_identifier = 3; }
+@object GenItemClass LMBack4 = { GI_visMoniker = list { @LMBackMkr4 }; GII_identifier = 4; }
+@object GenItemClass LMBack5 = { GI_visMoniker = list { @LMBackMkr5 }; GII_identifier = 5; }
+
+/* Bildchen: LED-Groesse */
+
+@visMoniker LMSizeMkr0 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 20, 14;
+    gstring { DOT_MONIKER(9, 6, 11, 8), GSEndString() } }
+@visMoniker LMSizeMkr1 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 20, 14;
+    gstring { DOT_MONIKER(8, 5, 12, 9), GSEndString() } }
+@visMoniker LMSizeMkr2 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 20, 14;
+    gstring { DOT_MONIKER(7, 4, 13, 10), GSEndString() } }
+@visMoniker LMSizeMkr3 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 20, 14;
+    gstring { DOT_MONIKER(6, 3, 14, 11), GSEndString() } }
+
+/* LED-Form */
+@visMoniker LMShapeMkr0 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 20, 14;
+    gstring { GSSetAreaColorIndex(C_DARK_GRAY), GSFillRect(5, 2, 15, 12),
+              GSSetAreaColorIndex(C_BLACK), GSFillRect(7, 4, 13, 10), GSEndString() } }
+@visMoniker LMShapeMkr1 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 20, 14;
+    gstring { DOT_MONIKER(5, 2, 15, 12), GSEndString() } }
+@visMoniker LMShapeMkr2 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 20, 14;
+    gstring { GSSetAreaColorIndex(C_BLACK), GSFillEllipse(5, 2, 15, 12), GSEndString() } }
+@visMoniker LMShapeMkr3 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 20, 14;
+    gstring { DOT_MONIKER(4, 5, 16, 9), GSEndString() } }
+
+/* Farbfelder; dieselben Farben wie in ledColors und backColors */
+#define SWATCH(r, g, b)     \
+    GSSetAreaColorIndex(C_BLACK), GSFillRect(0, 0, 16, 14),     \
+    GSSetAreaColor(r, g, b), GSFillRect(1, 1, 15, 13), GSEndString()
+
+@visMoniker LMColMkr0 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(102, 204, 255) } }
+@visMoniker LMColMkr1 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(255, 0, 0) } }
+@visMoniker LMColMkr2 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(255, 153, 0) } }
+@visMoniker LMColMkr3 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(255, 255, 0) } }
+@visMoniker LMColMkr4 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(0, 255, 0) } }
+@visMoniker LMColMkr5 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(0, 255, 204) } }
+@visMoniker LMColMkr6 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(51, 102, 255) } }
+@visMoniker LMColMkr7 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(204, 51, 255) } }
+@visMoniker LMColMkr8 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(255, 102, 204) } }
+@visMoniker LMColMkr9 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(255, 255, 255) } }
+/* Regenbogen */
+@visMoniker LMColMkr10 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14;
+    gstring { GSSetAreaColorIndex(C_BLACK), GSFillRect(0, 0, 16, 14),
+              GSSetAreaColor(255, 0, 0), GSFillRect(1, 1, 4, 13),
+              GSSetAreaColor(255, 204, 0), GSFillRect(4, 1, 7, 13),
+              GSSetAreaColor(0, 204, 0), GSFillRect(7, 1, 10, 13),
+              GSSetAreaColor(0, 102, 255), GSFillRect(10, 1, 13, 13),
+              GSSetAreaColor(204, 0, 204), GSFillRect(13, 1, 15, 13), GSEndString() } }
+
+@visMoniker LMBackMkr0 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(0, 0, 0) } }
+@visMoniker LMBackMkr1 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(51, 51, 51) } }
+@visMoniker LMBackMkr2 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(0, 0, 102) } }
+@visMoniker LMBackMkr3 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(0, 51, 0) } }
+@visMoniker LMBackMkr4 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(102, 0, 0) } }
+@visMoniker LMBackMkr5 = { style = icon; size = tiny; color = color4; aspectRatio = normal; cachedSize = 16, 14; gstring { SWATCH(255, 255, 255) } }
+
+/* ---------- Unterste Zeile ---------- */
+
+@object GenInteractionClass LMBottomRow = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @LMFlagList, @LMDelayList, @LMShowTrigger;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_FULL_JUSTIFY_CHILDREN_HORIZONTALLY;
+    HINT_CENTER_CHILDREN_VERTICALLY;
+}
+@object GenBooleanGroupClass LMFlagList = {
+    GI_comp = @LMRepeat;
+    GBGI_selectedBooleans = FL_REPEAT;
+    GBGI_destination = @LMSmallSign;
+    GBGI_applyMsg = MSG_LMS_CHANGED;
+}
+@object GenBooleanClass LMRepeat = {
+    GI_visMoniker = 'W', "Wiederholen";
+    GBI_identifier = FL_REPEAT;
+}
+/* Kennung = Sekunden */
+@object GenItemGroupClass LMDelayList = {
+    GI_comp = @LMDelay0, @LMDelay1, @LMDelay3, @LMDelay5, @LMDelay10;
+    GIGI_selection = 1;
+    GIGI_destination = @LMSmallSign;
+    GIGI_applyMsg = MSG_LMS_CHANGED;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass LMDelay0  = { GI_visMoniker = "Start sofort";         GII_identifier = 0; }
+@object GenItemClass LMDelay1  = { GI_visMoniker = "Start nach 1 Sekunde"; GII_identifier = 1; }
+@object GenItemClass LMDelay3  = { GI_visMoniker = "Start nach 3 Sekunden"; GII_identifier = 3; }
+@object GenItemClass LMDelay5  = { GI_visMoniker = "Start nach 5 Sekunden"; GII_identifier = 5; }
+@object GenItemClass LMDelay10 = { GI_visMoniker = "Start nach 10 Sekunden"; GII_identifier = 10; }
+
+@object GenTriggerClass LMShowTrigger = {
+    GI_visMoniker = 'A', "Anzeigen (F5)";
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_kbdAccelerator = @specificUI F5;
+    GTI_destination = @LMSmallSign;  GTI_actionMsg = MSG_LMS_SHOW;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+@end Interface;
+
+/***********************************************************************
+ *              Tafel in voller Groesse
+ ***********************************************************************/
+
+/* So gross wie der Bildschirm, ohne Titelleiste, ueber allen anderen
+ * Fenstern und der Taskleiste. Rahmen und Taskleiste
+ * verschwinden erst durch Stretch. ATTR_GEN_WINDOW_CUSTOM_LAYER_ID = 0 gibt diesem Block eine
+ * eigene Fensterebene, LAYER_PRIO_ON_TOP legt sie nach vorn (wie die
+ * Nachtuhr im GeoWecker). */
+@start FloatUI;
+
+@object GenInteractionClass LMFullBox = {
+    GI_visMoniker = "LED-Maschine";
+    GI_comp = @LMFullView;
+    GII_type = GIT_ORGANIZATIONAL;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_NOT_USER_INITIATABLE;
+    HINT_WINDOW_NO_TITLE_BAR;
+    HINT_WINDOW_NO_SYS_MENU;
+    HINT_WINDOW_NO_CONSTRAINTS;
+    HINT_SIZE_WINDOW_AS_RATIO_OF_FIELD = { SWSS_RATIO | PCT_100,
+                                           SWSS_RATIO | PCT_100 };
+    HINT_POSITION_WINDOW_AT_RATIO_OF_PARENT = { SWSS_RATIO | PCT_0,
+                                                SWSS_RATIO | PCT_0 };
+    HINT_CUSTOM_CHILD_SPACING = { SST_PIXELS | 0 };
+    ATTR_GEN_WINDOW_CUSTOM_LAYER_ID = {0};
+    ATTR_GEN_WINDOW_CUSTOM_LAYER_PRIORITY = {LAYER_PRIO_ON_TOP};
+    ATTR_GEN_WINDOW_CUSTOM_WINDOW_PRIORITY = {WIN_PRIO_ON_TOP};
+    ATTR_GEN_WINDOW_CUSTOM_PARENT = {0};
+}
+@object GenViewClass LMFullView = {
+    GVI_content = @LMFullContent;
+    GVI_attrs = @default | GVA_FOCUSABLE | GVA_SEND_ALL_KBD_CHARS;
+    GVI_color = { C_BLACK, 0, 0, 0 };
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+    HINT_DEFAULT_FOCUS;
+}
+
+@end FloatUI;
+
+/***********************************************************************
+ *              Inhalte der beiden Ansichten
+ ***********************************************************************/
+
+/* Jeder Inhalt ist so gross wie seine Ansicht und enthaelt eine Tafel */
+@start Content;
+
+@object LMContentClass LMSmallContent = {
+    VCI_comp = @LMSmallSign;
+    VCNI_view = LMSmallView;
+    VCNI_attrs = @default | VCNA_SAME_WIDTH_AS_VIEW | VCNA_SAME_HEIGHT_AS_VIEW;
+    LMCI_kind = SIGN_SMALL;
+}
+@object LMSignClass LMSmallSign = {
+    LMSI_kind = SIGN_SMALL;
+}
+
+@object LMContentClass LMFullContent = {
+    VCI_comp = @LMFullSign;
+    VCNI_view = LMFullView;
+    VCNI_attrs = @default | VCNA_SAME_WIDTH_AS_VIEW | VCNA_SAME_HEIGHT_AS_VIEW;
+    LMCI_kind = SIGN_FULL;
+}
+@object LMSignClass LMFullSign = {
+    LMSI_kind = SIGN_FULL;
+}
+
+@end Content;
+
+/***********************************************************************
+ *              Globaler Zustand
+ ***********************************************************************/
+
+/* ---------- Einstellungen; stehen so auch in der GEOS.INI ----------
+ * Nur diese paar Bytes duerfen dort hinein: Der Lader von GEOS nimmt hoechstens
+ * 25000 Bytes GEOS.INI an, sonst startet er nicht mehr. Alle Texte liegen
+ * darum in einer eigenen Datei, siehe LoadTexts. */
+
+#define SET_VERSION 1           /* Aufbau von Settings */
+typedef struct {
+    byte   version;
+    byte   effect;              /* FX_... */
+    byte   speed;               /* 1 .. 10 */
+    byte   height;              /* Schrift, Prozent der Tafel */
+    byte   size;                /* LED-Groesse 0 .. 3 */
+    byte   shape;               /* SH_... */
+    byte   color, back;         /* Index in ledColors, backColors */
+    byte   flags;               /* FL_... */
+    byte   delay;               /* Sekunden bis zum Start */
+    byte   pal;                 /* PAL_... */
+    FontID font;
+} Settings;
+static Settings sSet = { SET_VERSION, FX_SCROLL, 4, 30, 1, SH_SOFT, 0, 0,
+                         FL_REPEAT | FL_GHOST, 1, PAL_RGB, 0 };
+
+static char    sText[MAX_TEXT + 1];         /* die Nachricht */
+
+/* Gemerkte Nachrichten, jede mit 0 am Ende */
+typedef struct {
+    word n;
+    char text[NUM_MEMO][MAX_TEXT + 1];
+} Memos;
+static Memos   sMemo;
+
+/* Schriften fuer die Liste: Block mit FontEnumStruct, siehe ListFonts */
+static MemHandle sFonts;
+static word    sFontN;
+
+/* ---------- Die beiden Tafeln ---------- */
+
+static struct {
+    Boolean open;               /* ist zu sehen */
+    word    w, h;               /* Groesse der Ansicht */
+} signs[2];
+static byte    sSign = SIGN_SMALL;          /* diese leuchtet */
+
+/* Aufteilung der leuchtenden Tafel, siehe Layout */
+#define MAX_COLS    420
+#define MAX_CELLS   60000U      /* Spalten mal Zeilen: passt in einen Block */
+static word    pitch;                       /* Bildpunkte je LED samt Luecke */
+static sword   nCols, nRows;                /* LEDs nebeneinander, uebereinander */
+static sword   gridX, gridY;                /* Rand links und oben */
+#define FIT_COLS    (nCols - nCols / 20)    /* so breit darf ein Wort sein */
+
+/* ---------- Zeitgeber ---------- */
+
+static TimerHandle sTimer;
+static word    sTimerId;
+static Boolean sTimerOn;
+static dword   sLastTick;                   /* TimerGetCount beim letzten Tick */
+static word    sPoll;                       /* Ticks seit dem letzten Textvergleich */
+
+/* Funktionen, die schon weiter oben gebraucht werden */
+static void    DrawAll(GStateHandle gs);
+
+@include "lmschrift.goh"
+@include "lmtafel.goh"
+@include "lmablauf.goh"
+
+/***********************************************************************
+ *              Aufteilung
+ ***********************************************************************/
+
+/* LED-Abstand in Bildpunkten fuer Vorschau und volle Groesse */
+static const byte pitchTab[2][NUM_SIZES] = { { 2, 3, 4, 5 }, { 5, 8, 12, 18 } };
+
+/***********************************************************************
+ *              Layout
+ ***********************************************************************
+ * ZWECK:       Die leuchtende Tafel neu einteilen: Anzahl der LEDs, Farben,
+ *              Schriftgroesse. Danach beginnt der Effekt von vorn.
+ * AUFGERUFEN:  bei neuer Groesse, neuen Einstellungen, SetSign
+ ***********************************************************************/
+static void
+Layout(void)
+{
+    word w = signs[sSign].w, h = signs[sSign].h;
+
+    nCols = 0;                              /* 0 = es wird nichts gezeichnet */
+    if (!w || !h) return;
+    pitch = pitchTab[sSign][sSet.size];
+    /* Riesiger Bildschirm: die LEDs so weit vergroessern, dass es passt */
+    while (w / pitch > MAX_COLS || h / pitch > MAX_ROWS ||
+           (dword) (w / pitch) * (h / pitch) > MAX_CELLS) {
+        pitch++;
+    }
+    if (pitch > MAX_PITCH) pitch = MAX_PITCH;
+    if (w / pitch > MAX_COLS) w = MAX_COLS * pitch;
+    if (h / pitch > MAX_ROWS) h = MAX_ROWS * pitch;
+    if (!ShownAlloc(w / pitch, h / pitch)) return;
+    nCols = w / pitch;
+    nRows = h / pitch;
+    gridX = (signs[sSign].w - nCols * pitch) / 2;
+    gridY = (h - nRows * pitch) / 2;
+    MakeTiles();
+    Restart();
+}
+
+/* Die andere Tafel leuchten lassen */
+static void
+SetSign(byte kind)
+{
+    sSign = kind;
+    Layout();
+}
+
+/***********************************************************************
+ *              Zeitgeber
+ ***********************************************************************/
+
+/* Naechsten Tick bestellen. Der Zeitgeber laeuft nur einmal ab und wird
+ * am Ende von MSG_LMS_TICK neu gestellt; so stauen sich auf langsamen
+ * Rechnern keine Nachrichten. */
+static void
+ArmTimer(void)
+{
+    if (!sTimerOn && signs[sSign].open) {
+        sTimerOn = TRUE;
+        sTimer = TimerStart(TIMER_EVENT_ONE_SHOT, @LMSmallSign,
+                            STEP_TICKS, MSG_LMS_TICK, 0, &sTimerId);
+    }
+}
+
+static void
+StopTimer(void)
+{
+    if (sTimerOn) {
+        TimerStop(sTimer, sTimerId);
+        sTimerOn = FALSE;
+    }
+}
+
+/***********************************************************************
+ *              Einstellungen und Schalter
+ ***********************************************************************/
+
+/* Alle Schriften mit Umrissen auflisten, nach Namen geordnet. Bitmap-
+ * Schriften wie Berkeley fehlen, sie lassen sich nicht vergroessern. */
+static void
+ListFonts(void)
+{
+    word n = GrEnumFonts(NULL, 0, FEF_OUTLINES | FEF_ALPHABETIZE, 0);
+
+    if (n > MAX_FONTS) n = MAX_FONTS;
+    if (!n) return;
+    sFonts = MemAlloc(n * sizeof(FontEnumStruct), HF_SWAPABLE, HAF_ZERO_INIT);
+    if (!sFonts) return;
+    sFontN = GrEnumFonts((FontEnumStruct *) MemLock(sFonts), n,
+                         FEF_OUTLINES | FEF_ALPHABETIZE, 0);
+    MemUnlock(sFonts);
+}
+
+/* Platz der Schrift id in der Liste; sFontN = steht nicht darin */
+static word
+FindFont(FontID id)
+{
+    FontEnumStruct *f;
+    word            i;
+
+    if (!sFontN) return 0;
+    f = (FontEnumStruct *) MemLock(sFonts);
+    for (i = 0; i < sFontN && f[i].FES_ID != id; i++) ;
+    MemUnlock(sFonts);
+    return i;
+}
+
+static FontID
+FontAt(word i)
+{
+    FontID id;
+
+    if (i >= sFontN) return sSet.font;
+    id = ((FontEnumStruct *) MemLock(sFonts))[i].FES_ID;
+    MemUnlock(sFonts);
+    return id;
+}
+
+/* Schrift beim ersten Start: die Systemschrift; laesst die sich nicht
+ * vergroessern, die erste serifenlose, sonst irgendeine. Zu welcher Art eine
+ * Schrift gehoert, steht in ihrer Nummer. */
+static void
+DefaultFont(void)
+{
+    dword size;
+    word  i;
+
+    sSet.font = GrGetDefFontID(&size);
+    if (FindFont(sSet.font) < sFontN) return;
+    for (i = 0; i < sFontN; i++) {
+        sSet.font = FontAt(i);
+        if (((word) sSet.font & 0x0e00) == FG_SANS_SERIF) return;
+    }
+    sSet.font = FontAt(0);
+}
+
+/* Alle Schalter im Fenster auf sSet stellen */
+static void
+ShowControls(void)
+{
+    @call LMEffectList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSet.effect, FALSE);
+    @call LMSpeed::MSG_GEN_VALUE_SET_INTEGER_VALUE(sSet.speed, FALSE);
+    @call LMHeight::MSG_GEN_VALUE_SET_INTEGER_VALUE(sSet.height, FALSE);
+    @call LMSizeList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSet.size, FALSE);
+    @call LMShapeList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSet.shape, FALSE);
+    @call LMColorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSet.color, FALSE);
+    @call LMBackList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSet.back, FALSE);
+    @call LMDelayList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSet.delay, FALSE);
+    @call LMPalList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSet.pal, FALSE);
+    @call LMFlagList::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(sSet.flags & FL_REPEAT, 0);
+    @call LMFlagBold::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(sSet.flags & FL_BOLD, 0);
+    @call LMOptList::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(sSet.flags & FL_GHOST, 0);
+    @call LMFontList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(FindFont(sSet.font), FALSE);
+}
+
+/* ... und umgekehrt */
+static void
+ReadControls(void)
+{
+    word i;
+
+    sSet.effect = (byte) @call LMEffectList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    sSet.speed = (byte) @call LMSpeed::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    sSet.height = (byte) @call LMHeight::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    sSet.size = (byte) @call LMSizeList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    sSet.shape = (byte) @call LMShapeList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    sSet.color = (byte) @call LMColorList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    sSet.back = (byte) @call LMBackList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    sSet.delay = (byte) @call LMDelayList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    sSet.pal = (byte) @call LMPalList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    sSet.flags = (byte) (
+        @call LMFlagList::MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS() |
+        @call LMFlagBold::MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS() |
+        @call LMOptList::MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS());
+    i = @call LMFontList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    if (i < sFontN) sSet.font = FontAt(i);
+}
+
+/* Datenblock lesen. RUECKGABE: TRUE = da und genau so gross */
+static Boolean
+ReadBlock(const char *key, void *buf, word size)
+{
+    word got = 0;
+    /* InitFileReadDataBuffer gibt FALSE zurueck, wenn der Eintrag da ist */
+    return !InitFileReadDataBuffer(INI_CAT, key, buf, size, &got) && got == size;
+}
+
+/***********************************************************************
+ *              LoadTexts, SaveTexts
+ ***********************************************************************
+ * ZWECK:       Nachricht und gemerkte Nachrichten lesen und sichern. Sie
+ *              stehen in USERDATA\LEDMASCH.DAT, einer einfachen Textdatei
+ *              im GEOS-Zeichensatz: in der ersten Zeile der Text aus dem
+ *              Textfeld, in jeder weiteren eine gemerkte Nachricht.
+ * PARAMETER:   LoadTexts: Ordner und Name der Datei
+ * RUECKGABE:   LoadTexts: FALSE = es gibt die Datei nicht
+ *              SaveTexts: ob es geklappt hat
+ ***********************************************************************/
+#define FILE_MAX    ((NUM_MEMO + 1) * (MAX_TEXT + 2))   /* je Zeile CR, LF */
+
+static Boolean
+LoadTexts(StandardPath dir, const char *name)
+{
+    MemHandle  mem;
+    FileHandle fh;
+    char      *p, *end, *to;
+    word       line = 0, n = 0, got;
+
+    FilePushDir();
+    FileSetStandardPath(dir);
+    fh = FileOpen(name, FILE_ACCESS_R | FILE_DENY_W);
+    FilePopDir();
+    if (!fh) return FALSE;
+    mem = MemAlloc(FILE_MAX, HF_SWAPABLE, 0);
+    if (mem) {
+        p = (char *) MemLock(mem);
+        got = FileRead(fh, p, FILE_MAX, FALSE);
+        if (got == 0xffff && ThreadGetError() != ERROR_SHORT_READ_WRITE) got = 0;
+        else if (got == 0xffff) got = (word) FileSize(fh);
+        if (got > FILE_MAX) got = FILE_MAX;
+        sText[0] = 0;
+        for (end = p + got; p < end && line <= NUM_MEMO; p++) {
+            to = line ? sMemo.text[line - 1] : sText;
+            if (*p == '\r') continue;
+            if (*p == '\n') {               /* Zeile fertig */
+                to[n] = 0;
+                /* leere Zeilen sind keine Nachrichten */
+                if (!line || n) line++;
+                n = 0;
+            } else if (n < MAX_TEXT) {
+                to[n++] = *p;
+            }
+        }
+        sMemo.n = line ? line - 1 : 0;
+        MemFree(mem);
+    }
+    FileClose(fh, FALSE);
+    return mem != NullHandle;
+}
+
+static Boolean
+SaveTexts(void)
+{
+    FileHandle fh;
+    word       i;
+    char      *t;
+
+    FilePushDir();
+    FileSetStandardPath(SP_USER_DATA);
+    fh = FileCreate(TEXT_FILE, FILE_CREATE_TRUNCATE | FCF_NATIVE |
+                               FILE_ACCESS_W | FILE_DENY_RW, 0);
+    FilePopDir();
+    if (!fh) return FALSE;
+    for (i = 0; i <= sMemo.n; i++) {
+        t = i ? sMemo.text[i - 1] : sText;
+        if (t[0]) FileWrite(fh, t, strlen(t), FALSE);
+        FileWrite(fh, "\r\n", 2, FALSE);
+    }
+    return !FileClose(fh, FALSE);
+}
+
+/* Text aus StringsUI kopieren */
+static void
+CopyStr(char *to, optr o)
+{
+    MemLock(OptrToHandle(o));
+    strcpy(to, (char *) LMemDeref(o));
+    MemUnlock(OptrToHandle(o));
+}
+
+/***********************************************************************
+ *              MSG_GEN_PROCESS_OPEN_APPLICATION (LMProcessClass)
+ ***********************************************************************
+ * ZWECK:       Programmstart: Schriften auflisten, Einstellungen und
+ *              Nachrichten lesen, Farbsatz passend zum Bildschirm waehlen,
+ *              Schalter einstellen.
+ * AUFGERUFEN:  System beim Programmstart
+ * PARAMETER:   attachFlags, launchBlock, extraState (nicht benutzt)
+ ***********************************************************************/
+@method LMProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    DisplayScheme ds;
+    word          dc;
+    Settings      set;
+
+    ListFonts();
+    if (LoadTexts(SP_USER_DATA, TEXT_FILE)) {
+        /* alles da */
+    } else if (LoadTexts(SP_PRIVATE_DATA, OLD_FILE)) {
+        /* Version 1.1: Datei umziehen */
+        if (SaveTexts()) {
+            FilePushDir();
+            FileSetStandardPath(SP_PRIVATE_DATA);
+            FileDelete(OLD_FILE);
+            FilePopDir();
+        }
+    } else {
+        /* Version 1.0 hatte die Texte noch in der GEOS.INI: uebernehmen */
+        if (!ReadBlock("Nachrichten", &sMemo, sizeof(sMemo)) || sMemo.n > NUM_MEMO) {
+            sMemo.n = 4;
+            CopyStr(sMemo.text[0], @StrMemo0);
+            CopyStr(sMemo.text[1], @StrMemo1);
+            CopyStr(sMemo.text[2], @StrMemo2);
+            CopyStr(sMemo.text[3], @StrMemo3);
+        }
+        if (!ReadBlock("Text", sText, sizeof(sText))) strcpy(sText, sMemo.text[0]);
+        SaveTexts();
+    }
+    /* ... und dort sofort Platz machen */
+    InitFileDeleteEntry(INI_CAT, "Nachrichten");
+    InitFileDeleteEntry(INI_CAT, "Text");
+    InitFileCommit();
+    sText[MAX_TEXT] = 0;
+    if (ReadBlock("Einstellungen", &set, sizeof(set)) && set.version == SET_VERSION) {
+        sSet = set;
+        if (FindFont(sSet.font) == sFontN) DefaultFont();
+    } else {
+        DefaultFont();
+        @call LMApp::MSG_GEN_APPLICATION_GET_DISPLAY_SCHEME(&ds);
+        dc = (ds.DS_displayType & DT_DISP_CLASS) >> DT_DISP_CLASS_OFFSET;
+        if (dc != DC_COLOR_8 && dc != DC_GRAY_8 && dc != DC_CF_RGB) sSet.pal = PAL_16;
+    }
+
+    @call LMFontList::MSG_GEN_DYNAMIC_LIST_INITIALIZE(sFontN);
+    @call LMMemoList::MSG_GEN_DYNAMIC_LIST_INITIALIZE(sMemo.n);
+    @call LMText::MSG_VIS_TEXT_REPLACE_ALL_PTR(sText, 0);
+    ShowControls();
+
+    @callsuper();
+}
+
+/***********************************************************************
+ *              MSG_GEN_PROCESS_CLOSE_APPLICATION (LMProcessClass)
+ ***********************************************************************
+ * ZWECK:       Programmende: Zeitgeber anhalten, alles sichern
+ * AUFGERUFEN:  System beim Programmende
+ * RUECKGABE:   MemHandle der Oberklasse
+ ***********************************************************************/
+@method LMProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
+{
+    StopTimer();
+    InitFileWriteData(INI_CAT, "Einstellungen", &sSet, sizeof(sSet));
+    SaveTexts();
+    InitFileCommit();
+    return @callsuper();
+}
+
+/***********************************************************************
+ *              Inhalt der Ansichten: Groesse, Tastatur
+ ***********************************************************************/
+
+/* Neue Groesse der Ansicht kind uebernehmen */
+static void
+TakeSize(byte kind, word w, word h)
+{
+    if (signs[kind].w == w && signs[kind].h == h) return;
+    signs[kind].w = w;
+    signs[kind].h = h;
+    if (kind == sSign) Layout();
+}
+
+/* GEOS soll die Tafel in der neuen Groesse anordnen und zeichnen */
+static void
+SignInvalid(byte kind)
+{
+    optr o = kind ? @LMFullSign : @LMSmallSign;
+
+    @call o::MSG_VIS_MARK_INVALID(VOF_GEOMETRY_INVALID | VOF_IMAGE_INVALID,
+                                  VUM_DELAYED_VIA_UI_QUEUE);
+}
+
+/***********************************************************************
+ *              Stretch
+ ***********************************************************************
+ * ZWECK:       Die grosse Tafel soll den Bildschirm genau ausfuellen. GEOS
+ *              laesst aber Platz fuer die Taskleiste und zieht je nach
+ *              Oberflaeche (Motif, ISUI ...) einen Rahmen um das Fenster.
+ *              Darum werden die Fenster der Ansicht und des Dialogs hier von
+ *              Hand auf die Groesse des Bildschirms gebracht.
+ * PARAMETER:   size    bekommt die Groesse des Bildschirms (x = Breite)
+ * AUFGERUFEN:  wenn sich die Ansicht oeffnet, danach ab und zu aus
+ *              MSG_LMS_TICK, falls GEOS das Fenster neu einteilt
+ ***********************************************************************/
+#define MAX_NEST    6           /* so tief stecken Fenster hoechstens */
+static WindowHandle sFullWin;               /* Fenster der grossen Ansicht */
+
+static void
+Stretch(Point *size)
+{
+    WindowHandle chain[MAX_NEST];           /* Ansicht, Dialog, ..., Bildschirm */
+    WindowHandle up = sFullWin;
+    Rectangle    scr, b, p;
+    word         n = 0;
+
+    while (up && n < MAX_NEST) {
+        chain[n++] = up;
+        WinGetInfo(chain[n - 1], WIT_PARENT_WIN, &up);
+    }
+    WinGetWinScreenBounds(chain[--n], &scr);
+    size->P_x = scr.R_right - scr.R_left + 1;
+    size->P_y = scr.R_bottom - scr.R_top + 1;
+    /* von aussen nach innen; Lage immer ab der Ecke des aeusseren Fensters */
+    while (n--) {
+        WinGetWinScreenBounds(chain[n], &b);
+        if (b.R_left <= scr.R_left && b.R_top <= scr.R_top &&
+            b.R_right >= scr.R_right && b.R_bottom >= scr.R_bottom) continue;
+        WinGetWinScreenBounds(chain[n + 1], &p);
+        WinResize(chain[n], NULL, scr.R_left - p.R_left, scr.R_top - p.R_top,
+                  scr.R_right - p.R_left, scr.R_bottom - p.R_top, WPF_ABS);
+    }
+}
+
+/* Fenster geht auf */
+@method LMContentClass, MSG_META_CONTENT_VIEW_WIN_OPENED
+{
+    byte  kind = pself->LMCI_kind;
+    Point size;
+
+    @callsuper();
+    if (kind == SIGN_FULL) {
+        sFullWin = viewWindow;
+        Stretch(&size);
+        TakeSize(kind, size.P_x, size.P_y);
+    } else {
+        TakeSize(kind, viewWidth, viewHeight);
+    }
+    SignInvalid(kind);
+}
+/* ... oder bekommt eine andere Groesse. Die grosse Tafel bleibt so gross wie
+ * der Bildschirm. */
+@method LMContentClass, MSG_META_CONTENT_VIEW_SIZE_CHANGED
+{
+    byte kind = pself->LMCI_kind;
+
+    if (kind == SIGN_SMALL) TakeSize(kind, viewWidth, viewHeight);
+    @callsuper();
+    SignInvalid(kind);
+}
+
+/* Tafel in voller Groesse schliessen */
+static void
+CloseFull(void)
+{
+    @send LMFullBox::MSG_GEN_GUP_INTERACTION_COMMAND(IC_DISMISS);
+}
+
+/* Tempo waehrend der Anzeige aendern; auch der Regler im Fenster folgt */
+static void
+ChangeSpeed(sword by)
+{
+    sword v = sSet.speed + by;
+
+    if (v < 1 || v > 10) return;
+    sSet.speed = (byte) v;
+    @call LMSpeed::MSG_GEN_VALUE_SET_INTEGER_VALUE(v, FALSE);
+}
+
+/* Tasten in voller Groesse; die Vorschau bekommt keine */
+@method LMContentClass, MSG_META_KBD_CHAR
+{
+    byte c = (byte) character;
+
+    if (pself->LMCI_kind != SIGN_FULL || (flags & (CF_RELEASE | CF_STATE_KEY))) {
+        @callsuper();
+        return;
+    }
+    if ((character >> 8) == CS_CONTROL) {
+        switch (c) {
+        case VC_ESCAPE: case VC_ENTER: case VC_F5:
+            if (flags & CF_FIRST_PRESS) CloseFull();
+            return;
+        case VC_UP: case VC_RIGHT:   ChangeSpeed(1);  return;
+        case VC_DOWN: case VC_LEFT:  ChangeSpeed(-1); return;
+        }
+    } else {
+        switch (c) {
+        case '+': ChangeSpeed(1);  return;
+        case '-': ChangeSpeed(-1); return;
+        case ' ':                               /* Pause */
+            if (flags & CF_FIRST_PRESS) sPause = !sPause;
+            return;
+        case 'f': case 'F':                     /* naechste Farbe */
+            sSet.color = (byte) ((sSet.color + 1) % NUM_COLORS);
+            @call LMColorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSet.color, FALSE);
+            MakeTiles();
+            ShownForget();
+            return;
+        }
+    }
+    @callsuper();
+}
+
+/***********************************************************************
+ *              Leuchttafel (LMSignClass): Fenster und Zeichnen
+ ***********************************************************************/
+
+@method LMSignClass, MSG_VIS_RECALC_SIZE
+{
+    byte k = pself->LMSI_kind;
+
+    return MAKE_SIZE_DWORD(signs[k].w, signs[k].h);
+}
+
+/* Fenster geht auf: ab jetzt leuchtet es */
+@method LMSignClass, MSG_VIS_OPEN
+{
+    byte    k = pself->LMSI_kind;
+    Boolean saver = FALSE;
+
+    @callsuper();
+    signs[k].open = TRUE;
+    if (k == SIGN_FULL) {
+        SetSign(SIGN_FULL);
+        @call LMFullView::MSG_META_GRAB_FOCUS_EXCL();
+        @call LMFullView::MSG_META_GRAB_TARGET_EXCL();
+        /* Bildschirmschoner nur anhalten, wenn er ueberhaupt an ist */
+        InitFileReadBoolean("ui", "screenBlanker", &saver);
+        sSaver = saver;
+        if (sSaver) LMKeepAwake(TRUE);
+    }
+    sLastTick = TimerGetCount();
+    ArmTimer();
+}
+
+/* Fenster geht zu oder wird zum Symbol */
+@method LMSignClass, MSG_VIS_CLOSE
+{
+    byte k = pself->LMSI_kind;
+
+    signs[k].open = FALSE;
+    if (k == SIGN_FULL) {
+        if (sSaver) LMKeepAwake(FALSE);
+        sSaver = FALSE;
+        SetSign(SIGN_SMALL);
+        if (signs[SIGN_SMALL].open) SignInvalid(SIGN_SMALL);
+    }
+    if (!signs[sSign].open) {
+        StopTimer();
+        RasterFree();
+        DrawFree();
+    }
+    @callsuper();
+}
+
+/* GEOS will einen Teil der Tafel neu gezeichnet haben */
+@method LMSignClass, MSG_VIS_DRAW
+{
+    sword l = pself->VI_bounds.R_left, t = pself->VI_bounds.R_top;
+
+    if (pself->LMSI_kind != sSign) return;
+    signX = l;
+    signY = t;
+    GrSaveState(gstate);
+    GrApplyTranslation(gstate, MakeWWFixed(l), MakeWWFixed(t));
+    DrawAll(gstate);
+    GrRestoreState(gstate);
+}
+
+/***********************************************************************
+ *              MSG_LMS_TICK (LMSignClass)
+ ***********************************************************************
+ * ZWECK:       Der Herzschlag: den Effekt um die vergangene Zeit
+ *              weiterrechnen und das Geaenderte zeichnen. Nebenbei wird
+ *              nachgesehen, ob jemand den Text geaendert hat.
+ * AUFGERUFEN:  Zeitgeber, siehe ArmTimer
+ ***********************************************************************/
+@method LMSignClass, MSG_LMS_TICK
+{
+    dword now = TimerGetCount();
+    word  n = (now - sLastTick > 30) ? 30 : (word) (now - sLastTick);
+    char  buf[MAX_TEXT + 1];
+    Point size;
+
+    sTimerOn = FALSE;
+    if (!signs[sSign].open) return;
+    sLastTick = now;
+
+    sPoll += n;
+    if (sPoll >= 15 && sSign == SIGN_FULL) {
+        sPoll = 0;
+        Stretch(&size);
+    } else if (sPoll >= 15) {
+        sPoll = 0;
+        @call LMText::MSG_VIS_TEXT_GET_ALL_PTR(buf);
+        if (strcmp(buf, sText)) {
+            strcpy(sText, buf);
+            Restart();
+        }
+    }
+    if (nCols) {
+        Step(n);
+        if (SameAsDrawn()) PaintAhead();
+        else DrawChanges();
+    }
+    ArmTimer();
+}
+
+/***********************************************************************
+ *              Leuchttafel: Maus
+ ***********************************************************************/
+
+/* Ueber der grossen Tafel verschwindet der Mauszeiger */
+@method LMSignClass, MSG_META_PTR
+{
+    retVal->flags = MRF_PROCESSED;
+    if (pself->LMSI_kind == SIGN_FULL) {
+        retVal->flags |= MRF_SET_POINTER_IMAGE;
+        retVal->ptrImage = @NoPointer;
+    }
+}
+
+/* Klick: Vorschau vergroessern, grosse Tafel schliessen */
+@method LMSignClass, MSG_META_START_SELECT
+{
+    retVal->flags = MRF_PROCESSED;
+    @send LMSmallSign::MSG_LMS_SHOW();
+}
+
+/***********************************************************************
+ *              Leuchttafel: Knoepfe und Menues
+ ***********************************************************************/
+
+@method LMSignClass, MSG_LMS_SHOW
+{
+    if (signs[SIGN_FULL].open) {
+        CloseFull();
+    } else {
+        /* was eben noch getippt wurde, gilt schon */
+        @call LMText::MSG_VIS_TEXT_GET_ALL_PTR(sText);
+        @call LMFullBox::MSG_GEN_INTERACTION_INITIATE();
+    }
+}
+
+@method LMSignClass, MSG_LMS_CHANGED
+{
+    ReadControls();
+    Layout();
+    /* Rand und Hintergrund koennen sich geaendert haben */
+    ShownForget();
+}
+
+@method LMSignClass, MSG_LMS_CLEAR
+{
+    @call LMText::MSG_VIS_TEXT_DELETE_ALL();
+    @call LMText::MSG_META_GRAB_FOCUS_EXCL();
+}
+
+/* Liste im Menue Nachricht neu aufbauen */
+static void
+MemoChanged(void)
+{
+    @call LMMemoList::MSG_GEN_DYNAMIC_LIST_INITIALIZE(sMemo.n);
+    @call LMMemoList::MSG_GEN_ITEM_GROUP_SET_NONE_SELECTED(FALSE);
+}
+
+/* Platz der Nachricht t in sMemo; sMemo.n = nicht gemerkt */
+static word
+FindMemo(const char *t)
+{
+    word i;
+
+    for (i = 0; i < sMemo.n && strcmp(sMemo.text[i], t); i++) ;
+    return i;
+}
+
+/* Nachricht i entfernen, die folgenden ruecken auf */
+static void
+RemoveMemo(word i)
+{
+    for (sMemo.n--; i < sMemo.n; i++) strcpy(sMemo.text[i], sMemo.text[i + 1]);
+}
+
+/* Nachricht ganz vorn merken. Ist die Liste voll, faellt die letzte heraus. */
+@method LMSignClass, MSG_LMS_KEEP
+{
+    word i;
+
+    @call LMText::MSG_VIS_TEXT_GET_ALL_PTR(sText);
+    if (!sText[0]) return;
+    i = FindMemo(sText);
+    if (i < sMemo.n) RemoveMemo(i);
+    if (sMemo.n < NUM_MEMO) sMemo.n++;
+    for (i = sMemo.n - 1; i; i--) strcpy(sMemo.text[i], sMemo.text[i - 1]);
+    strcpy(sMemo.text[0], sText);
+    MemoChanged();
+}
+
+/* Die Nachricht im Textfeld aus der Liste nehmen */
+@method LMSignClass, MSG_LMS_DROP
+{
+    word i;
+
+    @call LMText::MSG_VIS_TEXT_GET_ALL_PTR(sText);
+    i = FindMemo(sText);
+    if (i == sMemo.n) return;
+    RemoveMemo(i);
+    MemoChanged();
+}
+
+/* Gemerkte Nachricht ins Textfeld holen */
+@method LMSignClass, MSG_LMS_RECALL
+{
+    if (selection >= sMemo.n) return;
+    @call LMText::MSG_VIS_TEXT_REPLACE_ALL_PTR(sMemo.text[selection], 0);
+    @call LMMemoList::MSG_GEN_ITEM_GROUP_SET_NONE_SELECTED(FALSE);
+}
+
+/* Das Menue fragt nach Zeile item; lange Nachrichten werden gekuerzt */
+@method LMSignClass, MSG_LMS_QUERY_MEMO
+{
+    char buf[MEMO_SHOW + 4];
+
+    if (item >= sMemo.n) return;
+    strncpy(buf, sMemo.text[item], MEMO_SHOW);
+    buf[MEMO_SHOW] = 0;
+    if (strlen(sMemo.text[item]) > MEMO_SHOW) strcat(buf, "...");
+    @call LMMemoList::MSG_GEN_DYNAMIC_LIST_REPLACE_ITEM_TEXT(item, buf);
+}
+
+/* Die Schriftenliste fragt nach dem Namen von Zeile item */
+@method LMSignClass, MSG_LMS_QUERY_FONT
+{
+    char name[FID_NAME_LEN + 1];
+
+    if (item >= sFontN) return;
+    strncpy(name, ((FontEnumStruct *) MemLock(sFonts))[item].FES_name, FID_NAME_LEN);
+    name[FID_NAME_LEN] = 0;
+    MemUnlock(sFonts);
+    @call LMFontList::MSG_GEN_DYNAMIC_LIST_REPLACE_ITEM_TEXT(item, name);
+}

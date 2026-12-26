@@ -1,0 +1,294 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   LED-Maschine 1.2 fuer FreeGEOS
+ *  DATEI:     lmschrift.goh  -  aus Text werden LEDs
+ *
+ *  GEOS malt die Buchstaben schwarz auf weiss in ein kleines Bild im
+ *  Speicher, doppelt so gross wie noetig. Je 2 x 2 Punkte ergeben eine
+ *  LED: drei oder vier schwarze = hell, zwei = halb hell. Das rundet die
+ *  Schraegen ab. In kleiner Schrift sind Striche und i-Punkte so
+ *  duenn, dass schon zwei hell und einer halb hell leuchten.
+ *
+ *  Der Text kann viel laenger sein als die Tafel. Darum wird er in
+ *  Streifen von STRIP_COLS Spalten geteilt, und nur die, die gerade zu
+ *  sehen sind, werden gemalt und aufgehoben (NUM_STRIPS Stueck).
+ *
+ *  Masse: "halb" heisst hier halbe LED, also ein Punkt des kleinen Bildes.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("TextCode")
+
+#define STRIP_COLS  128         /* LEDs je Streifen; durch 4 teilbar */
+#define NUM_STRIPS  8           /* mehr als MAX_COLS / STRIP_COLS + 2 */
+#define RASTER_BYTES (STRIP_COLS / 4)   /* 2 Punkte je LED, 8 je Byte */
+#define MAX_ROWS    400
+#define SMALL_ROWS  20          /* darunter gilt die Schrift als klein */
+
+/* Das kleine Bild */
+static VMFileHandle  rasFile;
+static VMBlockHandle rasBlock;
+static GStateHandle  rasGs;             /* 0 = gibt es noch nicht */
+static sword         rasRows;           /* fuer so viele LED-Zeilen */
+
+/* Schrift, wie sie gerade eingestellt ist (SetFont) */
+static sword   fRows;                   /* Hoehe in LEDs */
+static sword   fMid;                    /* Mitte der Grossbuchstaben, in LEDs */
+
+/* Der Abschnitt des Textes, der gerade auf der Tafel steht */
+static const char *runP;                /* erstes Zeichen */
+static word    runN;                    /* Laenge */
+static dword   runX[MAX_TEXT + 1];      /* Anfang jedes Zeichens, halb */
+static sword   runCols;                 /* Breite in LEDs */
+static word    runNr;                   /* zaehlt mit jedem SetRun weiter */
+
+/* Fertige Streifen: ein Byte je LED, 0 = dunkel, 1 = halb hell, 2 = hell */
+typedef struct {
+    MemHandle block;                    /* fRows Zeilen zu STRIP_COLS Bytes */
+    sword     nr;                       /* Streifen; -1 = leer */
+    word      used;                     /* wann zuletzt gebraucht */
+} Strip;
+static Strip   strips[NUM_STRIPS];
+static word    sUse;                    /* zaehlt fuer used */
+
+/* Alle Streifen vergessen (neuer Text, neue Schrift) */
+static void
+StripsForget(void)
+{
+    word i;
+
+    for (i = 0; i < NUM_STRIPS; i++) {
+        if (strips[i].block) MemFree(strips[i].block);
+        strips[i].block = NullHandle;
+        strips[i].nr = -1;
+    }
+}
+
+/* Alles freigeben, was diese Datei belegt */
+static void
+RasterFree(void)
+{
+    StripsForget();
+    if (rasGs) GrDestroyBitmap(rasGs, BMD_KILL_DATA);
+    rasGs = NullHandle;
+}
+
+/* Kleines Bild fuer rows LED-Zeilen bereitstellen. RUECKGABE: ob es klappt */
+static Boolean
+RasterOpen(sword rows)
+{
+    if (rasGs && rasRows >= rows) return TRUE;
+    if (rasGs) GrDestroyBitmap(rasGs, BMD_KILL_DATA);
+    rasGs = NullHandle;
+    rasFile = ClipboardGetClipboardFile();
+    rasBlock = GrCreateBitmap(BMF_MONO, STRIP_COLS * 2, rows * 2, rasFile,
+                              NullOptr, &rasGs);
+    rasRows = rows;
+    return rasGs != NullHandle;
+}
+
+/***********************************************************************
+ *              SetFont
+ ***********************************************************************
+ * ZWECK:       Eingestellte Schrift so gross waehlen, dass eine Zeile
+ *              rows LEDs hoch ist.
+ * RUECKGABE:   FALSE = kein Speicher fuer das kleine Bild
+ ***********************************************************************/
+static Boolean
+SetFont(sword rows)
+{
+    word  h;
+    dword size;
+    sword base, cap;
+
+    if (rows < 6) rows = 6;
+    if (rows > MAX_ROWS) rows = MAX_ROWS;
+    if (!RasterOpen(rows)) return FALSE;
+    if (sSet.flags & FL_BOLD) GrSetTextStyle(rasGs, TS_BOLD, 0);
+    else GrSetTextStyle(rasGs, 0, TS_BOLD);
+    /* Probeweise 100 Punkt, daraus die richtige Groesse berechnen */
+    GrSetFont(rasGs, sSet.font, MakeWWFixed(100));
+    h = (word) GrFontMetrics(rasGs, GFMI_HEIGHT_ROUNDED);
+    if (h < 50 || h > 400) h = 125;
+    size = ((dword) rows * 200 << 8) / h << 8;
+    if (size > MakeWWFixed(MAX_POINT_SIZE)) size = MakeWWFixed(MAX_POINT_SIZE);
+    if (size < MakeWWFixed(MIN_POINT_SIZE)) size = MakeWWFixed(MIN_POINT_SIZE);
+    GrSetFont(rasGs, sSet.font, size);
+    base = (sword) GrFontMetrics(rasGs, GFMI_BASELINE_ROUNDED);
+    cap = (sword) GrFontMetrics(rasGs, GFMI_ASCENT_ROUNDED);
+    fMid = (base - cap / 2) / 2;
+    fRows = rows;
+    return TRUE;
+}
+
+/* Breite eines Zeichens in 1/256 halben LEDs; so passen auch lange Texte
+ * in ein dword. Kleine Schrift bekommt eine LED Abstand dazu, sonst kleben
+ * die Buchstaben aneinander ("lo" sieht dann aus wie "b"). */
+#define CHAR_W(c)   ((GrCharWidth(rasGs, (byte) (c)) >> 8) + (fRows < SMALL_ROWS ? 512 : 0))
+
+/* Breite von n Zeichen ab p in LEDs, mit der Schrift von SetFont */
+static sword
+TextCols(const char *p, word n)
+{
+    dword x = 0;
+
+    while (n--) x += CHAR_W(*p++);
+    return (sword) ((x + 511) >> 9);
+}
+
+/* n Zeichen ab p sollen auf die Tafel */
+static void
+SetRun(const char *p, word n)
+{
+    dword x = 0;
+    word  i;
+
+    StripsForget();
+    runP = p;
+    runN = n;
+    runNr++;
+    for (i = 0; i < n; i++) {
+        runX[i] = x >> 8;
+        x += CHAR_W(p[i]);
+    }
+    runX[n] = x >> 8;
+    runCols = (sword) ((runX[n] + 1) / 2);
+}
+
+/* Zwei Bits eines Bildbytes zaehlen */
+static const byte bits2[4] = { 0, 1, 1, 2 };
+
+/***********************************************************************
+ *              PaintStrip
+ ***********************************************************************
+ * ZWECK:       Streifen nr des Textes malen und nach d abtasten.
+ * PARAMETER:   d   fRows Zeilen zu STRIP_COLS Bytes
+ ***********************************************************************/
+static void
+PaintStrip(sword nr, byte *d)
+{
+    /* Helligkeit je Zahl der schwarzen Punkte: kleine Schrift, grosse */
+    static const byte levelTab[2][5] = { { 0, 1, 2, 2, 2 }, { 0, 0, 1, 2, 2 } };
+    const byte *levels = levelTab[fRows >= SMALL_ROWS];
+    byte   lineA[RASTER_BYTES];
+    dword  left = (dword) nr * (STRIP_COLS * 2);
+    byte  *p;
+    word   i, x, size;
+    sword  r;
+    byte   a, b, s;
+
+    GrSetAreaColor(rasGs, CF_INDEX, C_WHITE, 0, 0);
+    GrFillRect(rasGs, 0, 0, STRIP_COLS * 2, rasRows * 2);
+    GrSetTextColor(rasGs, CF_INDEX, C_BLACK, 0, 0);
+    /* Zeichen, die in den Streifen ragen; auch die Nachbarn, denn manche
+     * Buchstaben haengen etwas ueber */
+    for (i = 0; i < runN && runX[i + 1] + fRows / 2 < left; i++) ;
+    for (; i < runN && runX[i] < left + STRIP_COLS * 2 + fRows / 2; i++) {
+        if (runP[i] != ' ') {
+            GrDrawChar(rasGs, (sword) (runX[i] - left), 0, (byte) runP[i]);
+        }
+    }
+    for (r = 0; r < fRows; r++) {
+        HugeArrayLock(rasFile, rasBlock, (dword) r * 2, (void **) &p, &size);
+        memcpy(lineA, p, RASTER_BYTES);
+        HugeArrayUnlock(p);
+        HugeArrayLock(rasFile, rasBlock, (dword) r * 2 + 1, (void **) &p, &size);
+        for (x = 0; x < RASTER_BYTES; x++) {
+            a = lineA[x];
+            b = p[x];
+            if (!(a | b)) {             /* meistens ist da nichts */
+                d[0] = d[1] = d[2] = d[3] = 0;
+                d += 4;
+                continue;
+            }
+            for (s = 0; s < 4; s++) {
+                *d++ = levels[bits2[a >> 6] + bits2[b >> 6]];
+                a <<= 2;
+                b <<= 2;
+            }
+        }
+        HugeArrayUnlock(p);
+    }
+}
+
+/***********************************************************************
+ *              LockStrip
+ ***********************************************************************
+ * ZWECK:       Streifen nr heraussuchen oder malen und sperren.
+ * RUECKGABE:   seine LEDs, NULL = liegt neben dem Text oder kein Speicher
+ * HINWEIS:     danach UnlockStrips
+ ***********************************************************************/
+static MemHandle sLocked[NUM_STRIPS];
+static word      sLockedN;
+
+static byte *
+LockStrip(sword nr)
+{
+    Strip *s, *old = NULL;
+    byte  *d;
+    word   i;
+
+    if (nr < 0 || (dword) nr * STRIP_COLS >= runCols) return NULL;
+    sUse++;
+    for (i = 0; i < NUM_STRIPS; i++) {
+        s = &strips[i];
+        if (s->block && s->nr == nr) {
+            s->used = sUse;
+            sLocked[sLockedN++] = s->block;
+            return (byte *) MemLock(s->block);
+        }
+        /* sonst den nehmen, der leer ist oder am laengsten nicht dran war */
+        if (!old || (old->block && (!s->block ||
+                     (word) (sUse - s->used) > (word) (sUse - old->used)))) {
+            old = s;
+        }
+    }
+    if (!old->block) {
+        old->block = MemAlloc((word) fRows * STRIP_COLS, HF_SWAPABLE, 0);
+        if (!old->block) return NULL;
+    }
+    old->nr = nr;
+    old->used = sUse;
+    d = (byte *) MemLock(old->block);
+    PaintStrip(nr, d);
+    sLocked[sLockedN++] = old->block;
+    return d;
+}
+
+static void
+UnlockStrips(void)
+{
+    while (sLockedN) MemUnlock(sLocked[--sLockedN]);
+}
+
+/***********************************************************************
+ *              NextPage
+ ***********************************************************************
+ * ZWECK:       Ab from das naechste Stueck Text fuer einen Bildschirm
+ *              suchen: ein Wort oder so viele, wie nebeneinander passen.
+ * PARAMETER:   from   hier beginnen; Leerzeichen werden uebersprungen
+ *              end    bekommt das Ende
+ * RUECKGABE:   Anfang; gleich dem Ende = der Text ist zu Ende
+ * HINWEIS:     benutzt die Schrift von SetFont
+ ***********************************************************************/
+static word
+NextPage(word from, word *end)
+{
+    word e, last;
+
+    while (sText[from] == ' ') from++;
+    last = from;
+    for (e = from; sText[e]; ) {
+        while (sText[e] == ' ') e++;
+        if (!sText[e]) break;
+        while (sText[e] && sText[e] != ' ') e++;
+        /* Das erste Wort kommt immer mit, auch wenn es zu breit ist */
+        if (last != from && TextCols(sText + from, e - from) > FIT_COLS) break;
+        last = e;
+        if (sSet.effect == FX_WORD) break;
+    }
+    *end = last;
+    return from;
+}
+
+#pragma code_seg()

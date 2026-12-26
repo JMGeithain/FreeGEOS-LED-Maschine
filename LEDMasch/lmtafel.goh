@@ -1,0 +1,580 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   LED-Maschine 1.2 fuer FreeGEOS
+ *  DATEI:     lmtafel.goh  -  Farben und Formen der LEDs, Zeichnen
+ *
+ *  Jede LED hat eine Nummer, die sagt, wie sie leuchtet:
+ *      0           dunkel
+ *      2 h + 1     halb hell im Farbton h
+ *      2 h + 2     hell im Farbton h
+ *  Farbton 0 bei einfarbiger Schrift, 0 .. 9 beim Regenbogen. Zu jeder
+ *  Nummer gibt es ein fertiges Bildchen ("Kachel") von pitch x pitch
+ *  Punkten, siehe MakeTiles.
+ *
+ *  sShown merkt sich, was auf dem Bildschirm steht. DrawChanges vergleicht
+ *  damit und setzt nur geaenderte Zeilenstuecke neu zusammen.
+ *
+ *  Laufschrift und Hochrollen: Die ganze Schrift neu zu malen dauert laenger
+ *  als ein Bild des Monitors, man saehe oben schon den neuen und unten noch
+ *  den alten Stand - es flackert. Darum verschiebt ShiftShown das, was schon
+ *  auf dem Bildschirm steht, mit GrBitBlt. Zu malen bleibt nur der schmale
+ *  Streifen, der neu hereinkommt. Beides geschieht zwischen zwei Bildern des
+ *  Monitors, siehe WaitRetrace.
+ *  In der Vorschau kann ein Menue ueber der Tafel liegen, dann gelingt das
+ *  Verschieben nicht sauber. Sie ist aber meist so klein, dass alles in eine
+ *  einzige Bitmap passt; die kommt ebenso im Takt des Monitors.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("DrawCode")
+
+#define MAX_PITCH   20          /* groesste Kachel */
+#define NUM_HUES    10          /* Farbtoene des Regenbogens */
+#define NUM_CODES   (2 * NUM_HUES + 1)
+#define CANVAS_MAX  40000U      /* groesstes Stueck in Bytes */
+
+/* Farbe des GEOS-Farbwuerfels, r, g, b = 0 .. 5 (in Schritten von 51) */
+#define P(r, g, b)  (40 + 36 * (r) + 6 * (g) + (b))
+/* Grau 0 .. 15 (in Schritten von 17) */
+#define G(v)        (16 + (v))
+
+/* Je Farbe: hell, halb hell; erst 16 Farben, dann viele. Reihenfolge wie
+ * LMColorList; von Rot bis Rosa auch die Farbtoene des Regenbogens. */
+static const byte ledColors[NUM_COLORS - 1][4] = {
+    { C_LIGHT_CYAN,   C_CYAN,       P(2,4,5), P(1,3,4) },   /* Himmelblau */
+    { C_LIGHT_RED,    C_RED,        P(5,0,0), P(3,0,0) },   /* Rot */
+    { C_YELLOW,       C_BROWN,      P(5,3,0), P(3,2,0) },   /* Bernstein */
+    { C_YELLOW,       C_BROWN,      P(5,5,0), P(3,3,0) },   /* Gelb */
+    { C_LIGHT_GREEN,  C_GREEN,      P(0,5,0), P(0,3,0) },   /* Gruen */
+    { C_LIGHT_CYAN,   C_CYAN,       P(0,5,4), P(0,3,3) },   /* Tuerkis */
+    { C_LIGHT_BLUE,   C_BLUE,       P(1,2,5), P(0,1,3) },   /* Blau */
+    { C_LIGHT_VIOLET, C_VIOLET,     P(4,1,5), P(2,0,3) },   /* Violett */
+    { C_LIGHT_VIOLET, C_VIOLET,     P(5,2,4), P(3,1,2) },   /* Rosa */
+    { C_WHITE,        C_LIGHT_GRAY, P(5,5,5), P(3,3,3) }    /* Weiss */
+};
+/* Reihenfolge im Regenbogen; hin und zurueck, damit kein Sprung entsteht */
+static const byte rainbow[NUM_HUES] = { 1, 2, 3, 4, 5, 0, 6, 7, 8, 8 };
+
+/* Hintergrund und dunkle LED; erst 16 Farben, dann viele */
+static const byte backColors[NUM_BACKS][4] = {
+    { C_BLACK,     C_DARK_GRAY,  G(0),     G(2) },          /* Schwarz */
+    { C_DARK_GRAY, C_BLACK,      P(1,1,1), G(5) },          /* Anthrazit */
+    { C_BLUE,      C_BLACK,      P(0,0,2), P(0,0,3) },      /* Dunkelblau */
+    { C_GREEN,     C_BLACK,      P(0,1,0), P(0,2,0) },      /* Dunkelgruen */
+    { C_RED,       C_BLACK,      P(2,0,0), P(3,0,0) },      /* Dunkelrot */
+    { C_WHITE,     C_LIGHT_GRAY, P(5,5,5), P(4,4,4) }       /* Weiss */
+};
+
+/* Kacheln, zeilenweise geordnet: erst Zeile 0 aller Nummern, dann Zeile 1
+ * und so weiter */
+static byte    tiles[MAX_PITCH][NUM_CODES][MAX_PITCH];
+static Boolean sameLine[MAX_PITCH];     /* gleicht der Zeile darueber */
+static byte    sBackColor;              /* Farbe zwischen den LEDs */
+static byte    hueAt[MAX_COLS];         /* 2 * Farbton jeder Spalte */
+static sword   hueShift;                /* ... um so viele Spalten versetzt */
+
+/* Was gerade zu sehen ist: nRows Zeilen zu nCols LED-Nummern */
+static MemHandle sShown;
+static Boolean   sForget;               /* alles neu zeichnen */
+
+static MemHandle sCanvas;               /* Bitmap-Kopf und Punkte */
+static GStateHandle curGs;
+static sword   signX, signY;            /* Ecke der Tafel im Fenster */
+
+/***********************************************************************
+ *              Kacheln
+ ***********************************************************************/
+
+/***********************************************************************
+ *              LedPart
+ ***********************************************************************
+ * ZWECK:       Welcher Teil einer LED liegt an der Stelle x, y der Kachel?
+ * PARAMETER:   n   Breite der LED; der Rest der Kachel ist Luecke
+ * RUECKGABE:   0 = nichts, 1 = Rand, 2 = Mitte
+ ***********************************************************************/
+static word
+LedPart(sword x, sword y, sword n)
+{
+    sword edge, dx, dy, d;
+
+    if (x >= n || y >= n) return 0;
+    switch (sSet.shape) {
+    case SH_SOFT:                       /* Rand etwa ein Sechstel */
+        edge = (n + 3) / 6;
+        if (n >= 4 && !edge) edge = 1;
+        return (x < edge || y < edge || x >= n - edge || y >= n - edge) ? 1 : 2;
+    case SH_ROUND:
+        /* Abstand zur Mitte in halben Punkten */
+        dx = 2 * x - n + 1;
+        dy = 2 * y - n + 1;
+        d = dx * dx + dy * dy;
+        if (d > n * n) return 0;
+        return (n > 5 && d > (n - 2) * (n - 2)) ? 1 : 2;
+    case SH_DASH:
+        edge = (n + 2) / 3;             /* Dicke des Strichs */
+        dy = y - (n - edge) / 2;
+        return (dy >= 0 && dy < edge) ? 2 : 0;
+    }
+    return 2;
+}
+
+/* Kacheln fuer die Einstellungen in sSet und die Groesse pitch berechnen */
+static void
+MakeTiles(void)
+{
+    const byte *back = backColors[sSet.back] + (sSet.pal ? 2 : 0);
+    const byte *led;
+    word   hues = (sSet.color == COL_RAINBOW) ? NUM_HUES : 1;
+    word   h, x, y, part, k;
+    sword  n = pitch - (pitch > 9 ? 2 : 1);
+
+    sBackColor = back[0];
+    for (y = 0; y < pitch; y++) {
+        for (x = 0; x < pitch; x++) {
+            part = LedPart(x, y, n);
+            /* dunkle LED; mit 16 Farben nur ein Punkt, sonst waere sie zu hell */
+            if (!sSet.pal) k = (x == (word) n / 2 && y == (word) n / 2 && pitch > 4);
+            else k = part;
+            tiles[y][0][x] = (k && (sSet.flags & FL_GHOST)) ? back[1] : back[0];
+            for (h = 0; h < hues; h++) {
+                led = ledColors[hues > 1 ? rainbow[h] : sSet.color] + (sSet.pal ? 2 : 0);
+                tiles[y][2 * h + 1][x] = part ? led[1] : back[0];
+                tiles[y][2 * h + 2][x] = !part ? back[0] : led[part == 1];
+            }
+        }
+        sameLine[y] = y && !memcmp(tiles[y], tiles[y - 1], sizeof(tiles[0]));
+    }
+    for (x = 0; x < (word) nCols; x++) {
+        hueAt[x] = (hues > 1) ? (byte) (2 * (x * NUM_HUES / nCols)) : 0;
+    }
+}
+
+/***********************************************************************
+ *              Speicher
+ ***********************************************************************/
+
+/* Nichts von dem gilt noch, was auf dem Bildschirm steht */
+static void
+ShownForget(void)
+{
+    sForget = TRUE;
+}
+
+/* Platz fuer cols x rows LEDs */
+static Boolean
+ShownAlloc(word cols, word rows)
+{
+    if (sShown) MemFree(sShown);
+    sShown = NullHandle;
+    if (cols && rows) sShown = MemAlloc(cols * rows, HF_SWAPABLE, HAF_ZERO_INIT);
+    sForget = TRUE;
+    return sShown != NullHandle;
+}
+
+static void
+DrawFree(void)
+{
+    if (sShown) MemFree(sShown);
+    if (sCanvas) MemFree(sCanvas);
+    sShown = sCanvas = NullHandle;
+    nCols = 0;                  /* Layout teilt beim Oeffnen neu ein */
+}
+
+/***********************************************************************
+ *              ComposeCells
+ ***********************************************************************
+ * ZWECK:       Bitmap mit LEDs aus sShown zusammensetzen.
+ * PARAMETER:   shown         gesperrter Block
+ *              c0, r0        erste Spalte und Zeile
+ *              c1, r1        dahinter
+ * RUECKGABE:   die Bitmap in sCanvas, NULL = kein Speicher. Danach ShowCells.
+ * HINWEIS:     Das Rechteck muss in CANVAS_MAX passen.
+ ***********************************************************************/
+static Bitmap *
+ComposeCells(const byte *shown, sword c0, sword r0, sword c1, sword r1)
+{
+    Bitmap     *bm;
+    byte       *first, *d, *q;
+    const byte *codes, *s, *tile;
+    word        w = (c1 - c0) * pitch, n, y;
+    sword       r;
+
+    if (!sCanvas) {
+        sCanvas = MemAlloc(CANVAS_MAX + sizeof(Bitmap), HF_SWAPABLE, 0);
+        if (!sCanvas) return NULL;
+    }
+    bm = (Bitmap *) MemLock(sCanvas);
+    first = d = (byte *) (bm + 1);
+    for (r = r0; r < r1; r++) {
+        codes = shown + (word) r * nCols + c0;
+        for (y = 0; y < pitch; y++) {
+            if (sameLine[y]) {          /* haeufig: Zeile darueber kopieren */
+                CopyFwd(d, d - w, w);
+                d += w;
+                continue;
+            }
+            tile = tiles[y][0];
+            for (s = codes, n = c1 - c0; n; n--) {
+                CopyFwd(d, tile + (word) *s++ * MAX_PITCH, pitch);
+                d += pitch;
+            }
+        }
+    }
+    bm->B_width = w;
+    bm->B_height = (r1 - r0) * pitch;
+    bm->B_compact = BMC_UNCOMPACTED;
+    bm->B_type = BMF_8BIT;
+    if (!sSet.pal) {                    /* 16 Farben: zwei Punkte je Byte */
+        bm->B_type = BMF_4BIT;
+        s = q = first;
+        for (y = bm->B_height; y; y--) {
+            for (n = w / 2; n; n--) {
+                *q++ = (s[0] << 4) | s[1];
+                s += 2;
+            }
+            if (w & 1) *q++ = *s++ << 4;
+        }
+    }
+    return bm;
+}
+
+/* Bitmap von ComposeCells ab Spalte c0, Zeile r0 auf den Bildschirm */
+static void
+ShowCells(const Bitmap *bm, sword c0, sword r0)
+{
+    if (!bm) return;
+    GrDrawBitmap(curGs, gridX + c0 * pitch, gridY + r0 * pitch, bm, 0);
+    MemUnlock(sCanvas);
+}
+
+static void
+PaintCells(const byte *shown, sword c0, sword r0, sword c1, sword r1)
+{
+    ShowCells(ComposeCells(shown, c0, r0, c1, r1), c0, r0);
+}
+
+/* Beliebig grosses Rechteck, in Stuecke geteilt */
+static void
+PaintMany(const byte *shown, sword c0, sword r0, sword c1, sword r1)
+{
+    sword k = (sword) (CANVAS_MAX / ((word) (c1 - c0) * pitch * pitch));
+
+    if (k < 1) k = 1;
+    for (; r0 < r1; r0 += k) {
+        PaintCells(shown, c0, r0, c1, (r0 + k < r1) ? r0 + k : r1);
+    }
+}
+
+/***********************************************************************
+ *              Was soll leuchten?
+ ***********************************************************************/
+
+/* Diese Werte setzt der Effekt (lmablauf.goh), BuildRow setzt sie um */
+static Boolean sDark;                   /* alles aus */
+static sword   sLeft;                   /* Textspalte am linken Rand */
+static sword   sTop;                    /* Zeile, in der die Schrift beginnt */
+static sword   sCut;                    /* Text nur bis vor diese Spalte */
+static Boolean sCursor;                 /* dort steht die Schreibmarke */
+
+#define MAX_LOCKS   (MAX_COLS / STRIP_COLS + 2)
+static const byte *sVis[MAX_LOCKS];     /* die sichtbaren Streifen */
+static sword   sVisFirst;               /* Nummer von sVis[0] */
+
+/* Sichtbare Streifen sperren; danach UnlockStrips */
+static void
+LockVisible(void)
+{
+    word  i;
+    sword nr = sLeft < 0 ? 0 : sLeft / STRIP_COLS;
+
+    hueShift = 0;
+    if (sSet.effect == FX_SCROLL) hueShift = (sLeft + nCols) % nCols;
+    sVisFirst = nr;
+    for (i = 0; i < MAX_LOCKS; i++, nr++) {
+        sVis[i] = (sDark || nr * STRIP_COLS >= sLeft + nCols) ? NULL : LockStrip(nr);
+    }
+}
+
+/* Farbton der Spalte c. In der Laufschrift wandern die Farben des
+ * Regenbogens mit dem Text mit, sonst liesse er sich nicht verschieben. */
+static byte
+HueOf(sword c)
+{
+    c += hueShift;
+    if (c >= nCols) c -= nCols;
+    return hueAt[c];
+}
+
+/* LED-Nummern der Zeile r nach line schreiben */
+static void
+BuildRow(sword r, byte *line)
+{
+    const byte *s;
+    sword  y = r - sTop, c, end, x, k;
+    word   i, v;
+
+    memset(line, 0, nCols);
+    if (sDark || y < 0 || y >= fRows) return;
+    for (i = 0; i < MAX_LOCKS; i++) {
+        if (!sVis[i]) continue;
+        x = (sVisFirst + i) * STRIP_COLS;       /* Textspalte des Streifens */
+        c = x - sLeft;                          /* ... auf der Tafel */
+        end = c + STRIP_COLS;
+        if (end > sCut - sLeft) end = sCut - sLeft;
+        if (end > nCols) end = nCols;
+        k = (c < 0) ? -c : 0;
+        s = sVis[i] + (word) y * STRIP_COLS + k;
+        for (c += k; c < end; c++) {
+            v = *s++;
+            if (v) line[c] = (byte) (v + HueOf(c));
+        }
+    }
+    if (sCursor) {                      /* so hoch wie ein Grossbuchstabe */
+        k = fRows / 3;
+        c = sCut - sLeft + 1 + fRows / 16;
+        end = c + 1 + fRows / 12;
+        if (end > nCols) end = nCols;
+        if (y >= fMid - k && y <= fMid + k) {
+            for (; c < end; c++) if (c >= 0) line[c] = (byte) (2 + HueOf(c));
+        }
+    }
+}
+
+/* Diese Werte galten, als die Tafel zuletzt gezeichnet wurde */
+static struct {
+    word    run;                        /* runNr */
+    sword   left, top, cut;
+    Boolean dark, cursor;
+} drawn;
+
+/* Sieht die Tafel noch genauso aus wie zuletzt gezeichnet? */
+static Boolean
+SameAsDrawn(void)
+{
+    return !sForget && drawn.run == runNr && drawn.left == sLeft &&
+           drawn.top == sTop && drawn.cut == sCut && drawn.dark == sDark &&
+           drawn.cursor == sCursor;
+}
+
+static void
+RememberDrawn(void)
+{
+    drawn.run = runNr;
+    drawn.left = sLeft;
+    drawn.top = sTop;
+    drawn.cut = sCut;
+    drawn.dark = sDark;
+    drawn.cursor = sCursor;
+}
+
+/* curGs zum Zeichnen in die leuchtende Tafel anlegen. RUECKGABE: ob es klappt */
+static Boolean
+OpenGs(void)
+{
+    optr o = sSign ? @LMFullSign : @LMSmallSign;
+
+    if (curGs) return TRUE;
+    curGs = @call o::MSG_VIS_VUP_CREATE_GSTATE();
+    if (!curGs) return FALSE;
+    GrApplyTranslation(curGs, MakeWWFixed(signX), MakeWWFixed(signY));
+    return TRUE;
+}
+
+/***********************************************************************
+ *              WaitRetrace
+ ***********************************************************************
+ * ZWECK:       Warten, bis der Monitor mit einem Bild fertig ist. Was jetzt
+ *              schnell gezeichnet wird, ist im naechsten Bild ganz zu sehen
+ *              und nicht nur zur Haelfte.
+ * HINWEIS:     Dauert hoechstens etwa 3 Ticks. Meldet die Grafikkarte sich
+ *              so nicht, wird nie wieder gewartet.
+ ***********************************************************************/
+static void
+WaitRetrace(void)
+{
+    static Boolean useless;
+    dword start = TimerGetCount();
+
+    if (useless) return;
+    /* laeuft gerade eine Pause, ist sie vielleicht fast vorbei: die naechste */
+    while (VgaStatus() & VGA_RETRACE) {
+        if (TimerGetCount() - start > 2) { useless = TRUE; return; }
+    }
+    while (!(VgaStatus() & VGA_RETRACE)) {
+        if (TimerGetCount() - start > 2) { useless = TRUE; return; }
+    }
+}
+
+/***********************************************************************
+ *              ShiftShown
+ ***********************************************************************
+ * ZWECK:       Ist die Schrift seit dem letzten Zeichnen nur nach links
+ *              oder nach oben gerueckt, das Bild auf dem Bildschirm und in
+ *              sShown mitschieben. Was dann noch nicht stimmt, findet
+ *              DrawChanges.
+ * PARAMETER:   shown   gesperrter Block
+ * HINWEIS:     nach LockVisible aufrufen
+ ***********************************************************************/
+static void
+ShiftShown(byte *shown)
+{
+    byte    line[MAX_COLS];
+    Bitmap *bm = NULL;
+    sword   dx = sLeft - drawn.left, dy = drawn.top - sTop;
+    sword   r0 = sTop, r1 = sTop + fRows, r;
+    byte   *s;
+
+    if (drawn.run != runNr || drawn.dark || sDark ||
+        drawn.cursor || sCursor || drawn.cut != sCut ||
+        dx < 0 || dy < 0 || dx >= nCols / 2) return;
+    if ((dx != 0) == (dy != 0)) return;     /* nichts oder beides zugleich */
+    /* Zeilen r0 .. r1-1 bekommen ihr neues Bild von dx weiter rechts oder
+     * dy weiter unten */
+    if (r0 < 0) r0 = 0;
+    if (r1 > nRows - dy) r1 = nRows - dy;
+    if (r0 >= r1) return;
+    /* kleine Vorschau: eine Bitmap genuegt, siehe DrawChanges */
+    if (sSign == SIGN_SMALL &&
+        (dword) nCols * pitch * pitch * (fRows + dy) <= CANVAS_MAX) return;
+    if (!OpenGs()) return;
+
+    /* Erst alles im Speicher vorbereiten ... */
+    for (r = r0; r < r1; r++) {
+        s = shown + (word) r * nCols;
+        CopyFwd(s, s + (word) dy * nCols + dx, nCols - dx);
+        if (dx) {                           /* rechts kommen dx Spalten neu */
+            BuildRow(r, line);
+            memcpy(s + nCols - dx, line + nCols - dx, dx);
+        }
+    }
+    if (dx) {
+        if ((dword) dx * pitch * pitch * (r1 - r0) <= CANVAS_MAX) {
+            bm = ComposeCells(shown, nCols - dx, r0, nCols, r1);
+        }
+    }
+    /* ... dann in einem Rutsch auf den Bildschirm */
+    WaitRetrace();
+    GrBitBlt(curGs, gridX + dx * pitch, gridY + (r0 + dy) * pitch,
+             gridX, gridY + r0 * pitch,
+             (nCols - dx) * pitch, (r1 - r0) * pitch, BLTM_COPY);
+    if (bm) ShowCells(bm, nCols - dx, r0);
+    else if (dx) PaintMany(shown, nCols - dx, r0, nCols, r1);
+}
+
+/***********************************************************************
+ *              DrawChanges
+ ***********************************************************************
+ * ZWECK:       Tafel auf den neuesten Stand bringen. Passen alle geaenderten
+ *              LEDs in eine Bitmap, erscheinen sie auf einen Schlag. Sonst
+ *              werden wenigstens benachbarte Zeilen zusammen gezeichnet.
+ * AUFGERUFEN:  MSG_LMS_TICK
+ ***********************************************************************/
+static sword   chgL[MAX_ROWS], chgR[MAX_ROWS];  /* je Zeile: geaendert von,
+                                                 * bis davor; chgR 0 = nichts */
+
+static void
+DrawChanges(void)
+{
+    byte    line[MAX_COLS];
+    byte   *shown, *s;
+    Bitmap *bm;
+    sword   r, a, b;
+    sword   c0 = nCols, c1 = 0, r0 = 0, r1 = 0; /* umfasst alles Geaenderte */
+    sword   n0, n1;
+
+    if (SameAsDrawn()) return;
+    curGs = NullHandle;
+    if (sForget) {                      /* alles neu */
+        sForget = FALSE;
+        shown = (byte *) MemLock(sShown);
+        LockVisible();
+        for (r = 0; r < nRows; r++) BuildRow(r, shown + (word) r * nCols);
+        UnlockStrips();
+        MemUnlock(sShown);
+        RememberDrawn();
+        if (!OpenGs()) return;
+        DrawAll(curGs);
+        GrDestroyState(curGs);
+        curGs = NullHandle;
+        return;
+    }
+
+    shown = (byte *) MemLock(sShown);
+    LockVisible();                      /* erst malen, dann schieben */
+    ShiftShown(shown);
+    RememberDrawn();
+
+    /* sShown nachfuehren und merken, was sich geaendert hat */
+    for (r = 0; r < nRows; r++) {
+        BuildRow(r, line);
+        s = shown + (word) r * nCols;
+        a = 0;
+        for (b = nCols; b && line[b - 1] == s[b - 1]; b--) ;
+        if (b) {
+            for (; line[a] == s[a]; a++) ;
+            memcpy(s + a, line + a, b - a);
+            if (!c1) r0 = r;
+            r1 = r + 1;
+            if (a < c0) c0 = a;
+            if (b > c1) c1 = b;
+        }
+        chgL[r] = a;
+        chgR[r] = b;
+    }
+    UnlockStrips();
+
+    if (c1 && OpenGs()) {
+        if ((dword) (c1 - c0) * pitch * pitch * (r1 - r0) <= CANVAS_MAX) {
+            bm = ComposeCells(shown, c0, r0, c1, r1);
+            WaitRetrace();
+            ShowCells(bm, c0, r0);
+        } else {
+            a = r0;                     /* gesammelt: Zeilen a .. r-1 */
+            c0 = chgL[a];
+            c1 = chgR[a];
+            for (r = a + 1; r <= r1; r++) {
+                if (r < r1 && c1 && chgR[r]) {
+                    /* passt diese Zeile noch dazu? */
+                    n0 = (chgL[r] < c0) ? chgL[r] : c0;
+                    n1 = (chgR[r] > c1) ? chgR[r] : c1;
+                    if ((dword) (n1 - n0) * pitch * pitch * (r + 1 - a) <= CANVAS_MAX) {
+                        c0 = n0;
+                        c1 = n1;
+                        continue;
+                    }
+                }
+                if (c1) PaintCells(shown, c0, a, c1, r);
+                if (r == r1) break;
+                a = r;
+                c0 = chgL[r];
+                c1 = chgR[r];
+            }
+        }
+    }
+    MemUnlock(sShown);
+    if (curGs) GrDestroyState(curGs);
+    curGs = NullHandle;
+}
+
+/* Ganze Tafel zeichnen, wie sie in sShown steht, samt Rand. Den Rest des
+ * Fensters schneidet GEOS weg. */
+static void
+DrawAll(GStateHandle gs)
+{
+    GStateHandle old = curGs;
+    sword w = signs[sSign].w, h = signs[sSign].h;
+    sword r = gridX + nCols * pitch, b = gridY + nRows * pitch;
+
+    if (!nCols || !sShown) return;
+    curGs = gs;
+    GrSetAreaColor(gs, CF_INDEX, sBackColor, 0, 0);
+    if (gridY > 0) GrFillRect(gs, 0, 0, w, gridY);
+    if (b < h) GrFillRect(gs, 0, b, w, h);
+    if (gridX > 0) GrFillRect(gs, 0, gridY, gridX, b);
+    if (r < w) GrFillRect(gs, r, gridY, w, b);
+    PaintMany((byte *) MemLock(sShown), 0, 0, nCols, nRows);
+    MemUnlock(sShown);
+    curGs = old;
+}
+
+#pragma code_seg()

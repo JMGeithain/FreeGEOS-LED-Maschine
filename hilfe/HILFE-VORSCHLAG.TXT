@@ -1,0 +1,33 @@
+LED-MASCHINE HILFE  (Vorschlag, Text fÅr GeoWrite; Kontext "TOC")
+
+WORUM GEHT ES?
+Die LED-Maschine macht aus dem Bildschirm eine Leuchttafel. Tipp oben einen
+Text ein; die Vorschau zeigt sofort, wie er aussieht. "Anzeigen" oder F5
+bringt ihn in voller Grî·e auf den Bildschirm.
+
+ANIMATION
+Laufschrift: Der Text lÑuft von rechts nach links durch.
+Wort fÅr Wort: Jedes Wort steht einzeln auf dem Bildschirm.
+Bildschirmweise: so viele Wîrter auf einmal, wie nebeneinander passen.
+Schreibmaschine: Der Text wird Zeichen fÅr Zeichen getippt.
+Blinken: Der Text blinkt.
+Hochrollen: Der Text kommt von unten und verschwindet nach oben.
+Tempo 1 ist ganz langsam, 10 sehr schnell.
+
+SCHRIFT
+Alle Schriften, die sich vergrî·ern lassen. Die Grî·e gilt in Prozent der
+Bildschirmhîhe. In der Vorschau ist kleine Schrift etwas grî·er, damit man
+sie lesen kann.
+
+LED-TAFEL
+Grî·e, Form und Farbe der LEDs und der Hintergrund. Das letzte Farbfeld ist
+der Regenbogen. Optionen, Dunkle LEDs zeigen: auch die LEDs, die aus sind,
+bleiben schwach sichtbar.
+
+IN VOLLER GRôSSE
+Esc, Eingabe, F5 oder ein Klick fÅhrt zurÅck. Leertaste: Pause. Pfeiltasten
+oder + und -: Tempo. F: nÑchste Farbe.
+
+NACHRICHTEN
+MenÅ Nachricht: Text merken, vergessen oder einen gemerkten holen. Zehn
+passen hinein.
