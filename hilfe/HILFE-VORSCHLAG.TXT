@@ -1,33 +1,62 @@
-LED-MASCHINE HILFE  (Vorschlag, Text fÅr GeoWrite; Kontext "TOC")
+Vorschlag fÅr die Hilfedatei "LED-Maschine Hilfe" (USERDATA\HELP)
+Das Programm ruft den Kontext TOC auf ("?" in der Titelleiste und F1).
+Die Åbrigen Kontexte sind die Themen der Inhaltsseite.
 
-WORUM GEHT ES?
-Die LED-Maschine macht aus dem Bildschirm eine Leuchttafel. Tipp oben einen
-Text ein; die Vorschau zeigt sofort, wie er aussieht. "Anzeigen" oder F5
-bringt ihn in voller Grî·e auf den Bildschirm.
+--- Kontext: TOC ---
+
+LED-MASCHINE
+
+Worum geht es? Die LED-Maschine macht aus dem Bildschirm eine
+Leuchttafel. Tipp oben einen Text ein; die Vorschau zeigt sofort,
+wie er aussieht. "Anzeigen" oder F5 bringt ihn in voller Grî·e
+auf den Bildschirm.
+
+Themen: Animation, Schrift, Tafel, Anzeige und Nachrichten.
+Ein Klick auf ein Thema îffnet seine Seite.
+
+--- Kontext: Animation ---
 
 ANIMATION
+
 Laufschrift: Der Text lÑuft von rechts nach links durch.
 Wort fÅr Wort: Jedes Wort steht einzeln auf dem Bildschirm.
-Bildschirmweise: so viele Wîrter auf einmal, wie nebeneinander passen.
+Bildschirmweise: So viele Wîrter auf einmal, wie nebeneinander
+passen.
 Schreibmaschine: Der Text wird Zeichen fÅr Zeichen getippt.
 Blinken: Der Text blinkt.
 Hochrollen: Der Text kommt von unten und verschwindet nach oben.
-Tempo 1 ist ganz langsam, 10 sehr schnell.
+
+Tempo: 1 ist ganz langsam, 10 sehr schnell.
+
+--- Kontext: Schrift ---
 
 SCHRIFT
-Alle Schriften, die sich vergrî·ern lassen. Die Grî·e gilt in Prozent der
-Bildschirmhîhe. In der Vorschau ist kleine Schrift etwas grî·er, damit man
-sie lesen kann.
+
+Alle Schriften, die sich vergrî·ern lassen. Die Grî·e gilt in
+Prozent der Bildschirmhîhe. In der Vorschau ist kleine Schrift
+etwas grî·er, damit man sie lesen kann.
+
+--- Kontext: Tafel ---
 
 LED-TAFEL
-Grî·e, Form und Farbe der LEDs und der Hintergrund. Das letzte Farbfeld ist
-der Regenbogen. Optionen, Dunkle LEDs zeigen: auch die LEDs, die aus sind,
-bleiben schwach sichtbar.
+
+Grî·e, Form und Farbe der LEDs und der Hintergrund. Das letzte
+Farbfeld ist der Regenbogen.
+
+Optionen: "Dunkle LEDs zeigen" lÑsst auch die LEDs, die aus
+sind, schwach sichtbar bleiben.
+
+--- Kontext: Anzeige ---
 
 IN VOLLER GRôSSE
-Esc, Eingabe, F5 oder ein Klick fÅhrt zurÅck. Leertaste: Pause. Pfeiltasten
-oder + und -: Tempo. F: nÑchste Farbe.
+
+Esc, Eingabe, F5 oder ein Klick fÅhrt zurÅck. Die Leertaste
+hÑlt die Anzeige an und lÑsst sie weiterlaufen. Pfeiltasten
+oder + und - Ñndern das Tempo. F wechselt zur nÑchsten Farbe.
+
+--- Kontext: Nachrichten ---
 
 NACHRICHTEN
-MenÅ Nachricht: Text merken, vergessen oder einen gemerkten holen. Zehn
-passen hinein.
+
+MenÅ Nachricht: Text merken, vergessen oder einen gemerkten
+holen. Zehn Nachrichten passen hinein.
