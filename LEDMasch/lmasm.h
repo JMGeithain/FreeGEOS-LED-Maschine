@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   LED-Maschine 1.2 fuer FreeGEOS
+ *  PROJEKT:   LED-Maschine 1.2.2 fuer FreeGEOS
  *  DATEI:     lmasm.h  -  kleine Assembler-Funktionen fuer Watcom
  *
  *  Beim Zusammensetzen der LEDs steckt fast die ganze Rechenzeit in

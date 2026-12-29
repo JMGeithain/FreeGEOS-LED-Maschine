@@ -1,6 +1,6 @@
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-PROJEKT:	LED-Maschine 1.2 fuer FreeGEOS
+PROJEKT:	LED-Maschine 1.2.2 fuer FreeGEOS
 DATEI:		lmwach.asm  -  Bildschirmschoner anhalten
 
 	Solange die Leuchttafel den Bildschirm fuellt, soll sie nicht nach

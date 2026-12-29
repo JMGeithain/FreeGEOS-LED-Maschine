@@ -14,6 +14,13 @@ Wort für Wort oder wird Zeichen für Zeichen getippt.
 `fertig/ledmas.geo` in den Ordner `WORLD` kopieren und **LED-Maschine** öffnen.
 `ledmasec.geo` ist die Fehlerprüf-Version.
 
+Die echte Hilfe `fertig/LEDMASCH.000` (Langname „LED-Maschine Hilfe“) in den
+Ordner `USERDATA\HELP` kopieren; sie öffnet sich mit F1 oder dem
+Fragezeichen in der Titelleiste und zeigt zuerst die Inhaltsseite (TOC)
+mit anklickbaren Themen. Quelle ist `hilfe/HILFE-VORSCHLAG.TXT`.
+
+![LED-Maschine Hilfe](bilder/hilfe-f1.png)
+
 ## Einstellungen
 
 | | |
@@ -36,6 +43,7 @@ breit, wird die Schrift dafür kleiner. Zehn Nachrichten lassen sich merken.
 | Leertaste | Pause |
 | Pfeiltasten, + und - | schneller, langsamer |
 | F | nächste Farbe |
+| F1 oder Fragezeichen | Hilfe |
 
 In voller Größe bleibt der Bildschirmschoner aus. Die Texte liegen in
 `USERDATA\LEDMASCH.DAT`, nur ein paar Bytes Einstellungen in `GEOS.INI` unter
@@ -80,5 +88,13 @@ pmake ledmas.geo
 FreeGEOS CI-latest (Dezember 2026) unter DOSBox 0.74: 1024 x 768 mit 64K Farben und
 VGA 640 x 480 mit 16 Farben, Oberflächen Motif und ISUI, normaler und
 Fehlerprüf-Kernel.
+
+## Version 1.2.2 (29. Dezember 2026)
+
+Info-Logo-GString mit `GSEndString()` beendet (Schraffur beim wiederholten Info-Öffnen behoben).
+
+## Version 1.2.1 (28. Dezember 2026)
+
+Info-Fenster ergänzt: „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“. Übrige Info-Inhalte, Logo und ESC/OK unverändert; nur die Patch-Version ist erhöht.
 
 2026 © Johannes Möller, Syhra – Apache-Lizenz 2.0

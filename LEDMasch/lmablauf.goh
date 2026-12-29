@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   LED-Maschine 1.2 fuer FreeGEOS
+ *  PROJEKT:   LED-Maschine 1.2.2 fuer FreeGEOS
  *  DATEI:     lmablauf.goh  -  die Effekte
  *
  *  Ein Effekt sagt nur, was auf der Tafel stehen soll: sLeft, sTop, sCut,

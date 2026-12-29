@@ -1,6 +1,6 @@
 ##############################################################################
 #
-#  PROJEKT:   LED-Maschine 1.2 fuer FreeGEOS
+#  PROJEKT:   LED-Maschine 1.2.2 fuer FreeGEOS
 #  DATEI:     ledmas.gp  -  Geode-Parameter fuer den GLUE-Linker
 #
 ##############################################################################

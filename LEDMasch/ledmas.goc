@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   LED-Maschine 1.2 fuer FreeGEOS
+ *  PROJEKT:   LED-Maschine 1.2.2 fuer FreeGEOS
  *  DATEI:     ledmas.goc  -  Hauptdatei: Klassen, Oberflaeche, Nachrichten
  *
  *  Macht aus dem Bildschirm eine Leuchttafel: Ein Text laeuft durch,
@@ -209,17 +209,22 @@
 @object GenInteractionClass LMAboutDialog = {
     GI_visMoniker = "Info \237ber LED-Maschine";
     GI_comp = @LMAboutLine1, @LMAboutLine2, @LMAboutLogoGlyph,
-              @LMAboutLine4, @LMAboutLine5, @LMAboutOK;
+              @LMAboutLine4, @LMAboutLine5, @LMAboutLine6, @LMAboutOK;
     GII_visibility = GIV_DIALOG;
     GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
     HINT_CENTER_CHILDREN_HORIZONTALLY;
     HINT_MINIMUM_SIZE = { SST_PIXELS | 250, 0, 0 };     /* ganzer Titel */
 }
 @object GenGlyphClass LMAboutLine1 = { GI_visMoniker = "LED-Maschine"; }
-@object GenGlyphClass LMAboutLine2 = { GI_visMoniker = "Version 1.2"; }
+@object GenGlyphClass LMAboutLine2 = { GI_visMoniker = "Version 1.2.2"; }
 @object GenGlyphClass LMAboutLogoGlyph = { GI_visMoniker = list { @LMAboutLogo }; }
 @object GenGlyphClass LMAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
 @object GenGlyphClass LMAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
+/* KI-Zeile (Johannes, 28.12.2026): ehrlich sagen, dass das
+ * Programm mit Hilfe von KI entstanden ist. Sie steht als
+ * letzte Zeile vor dem OK-Knopf; uebrige Info und Logo
+ * bleiben unveraendert, ESC/OK schliessen wie bisher. */
+@object GenGlyphClass LMAboutLine6 = { GI_visMoniker = "Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)"; }
 /* VMO_CANCEL: auch Esc schliesst das Fenster */
 @object GenTriggerClass LMAboutOK = {
     GI_visMoniker = @VMO_CANCEL, "OK";

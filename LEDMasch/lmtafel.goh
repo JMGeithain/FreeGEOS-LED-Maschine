@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   LED-Maschine 1.2 fuer FreeGEOS
+ *  PROJEKT:   LED-Maschine 1.2.2 fuer FreeGEOS
  *  DATEI:     lmtafel.goh  -  Farben und Formen der LEDs, Zeichnen
  *
  *  Jede LED hat eine Nummer, die sagt, wie sie leuchtet:
