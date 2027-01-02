@@ -1,0 +1,35 @@
+# TOC | LED-Maschine – Hilfe
+Die LED-Maschine macht aus dem Bildschirm eine Leuchttafel. Tipp oben einen Text ein. Die Vorschau zeigt sofort, wie er aussieht. **Anzeigen** oder F5 bringt ihn in voller Größe auf den Bildschirm.
+> Animation und Tempo -> Animation
+> Schrift -> Schrift
+> LED-Tafel und Farben -> Tafel
+> In voller Größe -> Anzeige
+> Nachrichten merken -> Nachrichten
+
+# Animation | Animation und Tempo
+* **Laufschrift:** Der Text läuft von rechts nach links durch.
+* **Wort für Wort:** Jedes Wort steht einzeln auf dem Bildschirm.
+* **Bildschirmweise:** so viele Wörter auf einmal, wie nebeneinander passen
+* **Schreibmaschine:** Der Text wird Zeichen für Zeichen getippt.
+* **Blinken:** Der Text blinkt.
+* **Hochrollen:** Der Text kommt von unten und verschwindet nach oben.
+**Tempo:** 1 ist ganz langsam, 10 sehr schnell.
+
+# Schrift | Schrift
+* Zur Wahl stehen alle Schriften, die sich vergrößern lassen.
+* Die Größe gilt in Prozent der Bildschirmhöhe.
+* In der Vorschau ist kleine Schrift etwas größer, damit man sie lesen kann.
+
+# Tafel | LED-Tafel und Farben
+* Hier stellst du Größe, Form und Farbe der LEDs und den Hintergrund ein.
+* Das letzte Farbfeld ist der Regenbogen.
+* Die Option **Dunkle LEDs zeigen** lässt auch die LEDs, die aus sind, schwach sichtbar bleiben.
+
+# Anzeige | In voller Größe
+* **Esc, Eingabe, F5** oder ein Klick: zurück
+* **Leertaste:** anhalten und weiterlaufen lassen
+* **Pfeiltasten** oder **+** und **-:** Tempo ändern
+* **F:** nächste Farbe
+
+# Nachrichten | Nachrichten merken
+Im Menü **Nachricht** kannst du einen Text merken, vergessen oder einen gemerkten holen. Zehn Nachrichten passen hinein.

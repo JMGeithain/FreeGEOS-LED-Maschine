@@ -1,5 +1,8 @@
 # LED-Maschine für FreeGEOS
 
+**Hilfe neu gesetzt (2. Januar 2027):** Inhaltsverzeichnis mit eingerückten blauen Pfeilen, Schrift und Abstände wie in den Originalhilfen. Die Taste F1 und das Fragezeichen öffnen sie wie bisher. Am Programm ändert sich nichts, es genügt, `fertig/LEDMASCH.000` nach `USERDATA\HELP` zu kopieren. Der Text steht in `hilfe/led-maschine.txt`, gebaut wird mit
+`python3 tools/hilfe.py hilfe/led-maschine.txt "LED-Maschine Hilfe" fertig/LEDMASCH.000`.
+
 Macht aus dem Bildschirm eine Leuchttafel. Der Text läuft langsam durch, erscheint
 Wort für Wort oder wird Zeichen für Zeichen getippt.
 
@@ -17,7 +20,7 @@ Wort für Wort oder wird Zeichen für Zeichen getippt.
 Die echte Hilfe `fertig/LEDMASCH.000` (Langname „LED-Maschine Hilfe“) in den
 Ordner `USERDATA\HELP` kopieren; sie öffnet sich mit F1 oder dem
 Fragezeichen in der Titelleiste und zeigt zuerst die Inhaltsseite (TOC)
-mit anklickbaren Themen. Quelle ist `hilfe/HILFE-VORSCHLAG.TXT`.
+mit anklickbaren Themen. Quelle ist `hilfe/led-maschine.txt`.
 
 ![LED-Maschine Hilfe](bilder/hilfe-f1.png)
 
